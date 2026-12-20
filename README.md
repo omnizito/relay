@@ -14,6 +14,7 @@
   <a href="../../releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/omnizito/relay?label=download&color=5ed6a8"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20x64-1f2933">
   <img alt="Built with" src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%20%2B%20Solid-1f2933">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-5ed6a8"></a>
 </p>
 
 <p align="center">
@@ -98,6 +99,10 @@ The packaged ZIP and its checksum are written to `dist/`.
 - Attached project folders are readable and editable by the chosen model. Use trusted folders without secrets.
 - Approved commands run with your Windows permissions. Review each one before allowing it.
 - API-key environment variables are removed before a client runs, so usage always goes to your subscription.
+
+## License
+
+Relay is released under the [MIT License](LICENSE).
 
 ## Disclaimer
 
