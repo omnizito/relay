@@ -37,17 +37,19 @@ try {
     $folder = New-Item -ItemType Directory -Path (Join-Path $dist.FullName $name) -Force
     $exe = Join-Path $folder.FullName $binary.Name
     $readme = Join-Path $folder.FullName 'README.txt'
+    $license = Join-Path $folder.FullName 'LICENSE'
     $zip = Join-Path $dist.FullName "$name.zip"
     $expected = (Get-FileHash -LiteralPath $binary.FullName).Hash
     if (!(Test-Path -LiteralPath $exe) -or (Get-FileHash -LiteralPath $exe).Hash -ne $expected) {
         Copy-Item -LiteralPath $binary.FullName -Destination $exe -Force
     }
     Copy-Item -LiteralPath 'README.txt' -Destination $readme -Force
-    Compress-Archive -LiteralPath $exe,$readme -DestinationPath $zip -Force
+    Copy-Item -LiteralPath 'LICENSE' -Destination $license -Force
+    Compress-Archive -LiteralPath $exe,$readme,$license -DestinationPath $zip -Force
 
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
-        if ($archive.Entries.Count -ne 2 -or !$archive.GetEntry('README.txt')) {
+        if ($archive.Entries.Count -ne 3 -or !$archive.GetEntry('README.txt') -or !$archive.GetEntry('LICENSE')) {
             throw 'Unexpected files in the release ZIP.'
         }
         $stream = $archive.GetEntry($binary.Name).Open()
