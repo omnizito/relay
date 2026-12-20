@@ -1,0 +1,13 @@
+/target/
+/ui/node_modules/
+/ui/dist/
+/gen/schemas/
+/dist/
+*.exe
+*.log
+*.pdb
+
+# Local agent notes and stale assets
+/AGENTS.md
+/HANDOFF.md
+/preview.png

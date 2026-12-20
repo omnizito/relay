@@ -1,0 +1,17 @@
+{
+  "productName": "Relay",
+  "identifier": "dev.relay.desktop",
+  "build": { "frontendDist": "ui/dist" },
+  "app": {
+    "windows": [{
+      "label":"main","title":"Relay 0.9.8","width":1280,"height":820,
+      "minWidth":820,"minHeight":580,"center":true,"decorations":false,
+      "backgroundColor":"#141517","dragDropEnabled":false
+    }],
+    "security": {
+      "csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'",
+      "capabilities":[{"identifier":"relay-main","windows":["main"],"permissions":["core:event:allow-listen","core:event:allow-unlisten","core:window:allow-start-dragging","core:window:allow-minimize","core:window:allow-toggle-maximize","core:window:allow-destroy"]}]
+    }
+  },
+  "bundle":{"icon":["icons/relay.ico"]}
+}
