@@ -683,13 +683,23 @@ try {
     state.partial = 'Streaming start'
   })
   const liveReply = page.getByRole('article', { name: 'Streaming reply' })
+  const caret = liveReply.locator('.reply-caret')
   await liveReply.getByText('Streaming start').waitFor()
+  await caret.waitFor()
+  const caretAnimation = () => caret.evaluate((el) => getComputedStyle(el).animationName)
+  assert.equal(await caretAnimation(), 'reply-pulse')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  assert.equal(await caretAnimation(), 'none')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.evaluate(() => {
     window.fixture.partial = 'Streaming start and more'
     window.fixture.toolRunning = true
   })
   await liveReply.getByText('Streaming start and more').waitFor()
   await page.getByText('Running a tool', { exact: true }).waitFor()
+  await caret.waitFor({ state: 'hidden' })
+  await page.evaluate(() => { window.fixture.toolRunning = false })
+  await caret.waitFor()
   await page.getByTitle('Stop', { exact: true }).click()
   await liveReply.waitFor({ state: 'hidden' })
   await page.locator('.transcript article').getByText('Streaming start and more').waitFor()

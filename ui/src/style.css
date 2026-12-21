@@ -786,6 +786,24 @@ article:hover .author button,
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.reply-caret {
+  display: inline-block;
+  width: 0.45em;
+  height: 0.9em;
+  margin-inline-start: 0.2em;
+  vertical-align: -0.07em;
+  border-radius: 2px;
+  background: var(--mint);
+  animation: reply-pulse 1.2s ease-in-out infinite alternate;
+}
+@keyframes reply-pulse {
+  from {
+    opacity: 0.25;
+  }
+  to {
+    opacity: 1;
+  }
+}
 .markdown p,
 .markdown li {
   color: #e1e3e7;
@@ -1228,6 +1246,7 @@ article:hover .author button,
     transition: none;
   }
   .activity-mark path,
+  .reply-caret,
   .rail .filled {
     animation: none;
   }

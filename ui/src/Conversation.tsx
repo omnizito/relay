@@ -145,7 +145,12 @@ export function Transcript() {
           <Show when={state.partial}>
             <article aria-label="Streaming reply">
               <div class="author row"><Logo />{provider()?.name}</div>
-              <div class="plain">{state.partial}</div>
+              <div class="plain">
+                {state.partial}
+                <Show when={!state.approval && !state.review && !state.running && !state.toolRunning}>
+                  <span class="reply-caret" aria-hidden="true" />
+                </Show>
+              </div>
             </article>
           </Show>
           <div class="working row" role="status">
