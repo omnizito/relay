@@ -497,10 +497,14 @@ fn reply(
     let reader = thread::spawn(move || stream::read(stdout, a, &read_model, &live));
     let started = Instant::now();
     let status = loop {
-        if cancel.load(Ordering::Relaxed) || started.elapsed() > Duration::from_secs(305) {
+        let stopped = cancel.load(Ordering::Relaxed);
+        if stopped || started.elapsed() > Duration::from_secs(305) {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("Stopped or timed out")
+            if stopped {
+                bail!("Stopped");
+            }
+            bail!("{} did not finish within 305 seconds", a.cli());
         }
         if let Some(status) = child.try_wait()? {
             break status;

@@ -569,6 +569,62 @@ mod tests {
     }
 
     #[test]
+    fn malformed_tool_json_requests_one_correction_without_applying_the_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let discarded = dir.path().join("discarded.txt");
+        let mut responses = 0;
+        let mut commands = Vec::new();
+        let output = broker::turn(
+            dir.path(),
+            |_| String::new(),
+            |_, cmd, _| {
+                commands.push(cmd.to_owned());
+                Ok(("Exit 1".into(), "fixture diagnostic".into()))
+            },
+            |input| {
+                responses += 1;
+                let reply = match responses {
+                    1 => r#"RELAY_RUN "npm.cmd --version""#,
+                    2 => {
+                        assert!(input.contains("fixture diagnostic"));
+                        r#"RELAY_EDIT [{"path":"discarded.txt","content":"discarded"}]
+RELAY_RUN "Get-Content 'src\example.txt'""#
+                    }
+                    3 => {
+                        assert!(input.contains("project tool JSON was invalid"));
+                        assert!(input.contains("fixture diagnostic"));
+                        "Recovered"
+                    }
+                    _ => panic!("Unexpected correction request"),
+                };
+                Ok((reply.into(), vec![]))
+            },
+            |_, _, _| panic!("Unexpected review for discarded edits"),
+            |_, _| panic!("Unexpected write"),
+        )
+        .unwrap();
+        assert_eq!(output.0, "Recovered");
+        assert_eq!(commands, ["npm.cmd --version"]);
+        assert!(!discarded.exists());
+
+        let mut attempts = 0;
+        let error = broker::turn(
+            dir.path(),
+            |_| String::new(),
+            no_shell,
+            |_| {
+                attempts += 1;
+                Ok((r#"RELAY_READ ["src\example.txt"]"#.into(), vec![]))
+            },
+            approve_test,
+            ignore_edit,
+        )
+        .unwrap_err();
+        assert_eq!(attempts, 2);
+        assert!(error.to_string().contains("Invalid RELAY_READ JSON"));
+    }
+
+    #[test]
     fn rejected_edits_skip_the_dependent_command() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("new.txt");

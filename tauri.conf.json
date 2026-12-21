@@ -4,7 +4,7 @@
   "build": { "frontendDist": "ui/dist" },
   "app": {
     "windows": [{
-      "label":"main","title":"Relay 0.10.1","width":1280,"height":820,
+      "label":"main","title":"Relay 0.10.2","width":1280,"height":820,
       "minWidth":820,"minHeight":580,"center":true,"decorations":false,
       "backgroundColor":"#141517","dragDropEnabled":false
     }],
