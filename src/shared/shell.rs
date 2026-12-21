@@ -5,16 +5,44 @@ use std::{
 };
 use windows_sys::Win32::System::JobObjects::*;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct SavedLog {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) terminal_output: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) command_runs: Vec<CommandRun>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct CommandRun {
+    pub(super) id: u64,
+    pub(super) command: String,
+    pub(super) output: String,
+    pub(super) status: Option<String>,
+    #[serde(default)]
+    pub(super) truncated: bool,
+}
+
 #[derive(Clone, Default)]
-pub(super) struct Log(Arc<std::sync::Mutex<String>>);
+pub(super) struct Log {
+    data: Arc<std::sync::Mutex<SavedLog>>,
+    run: Option<u64>,
+}
 
 impl Log {
-    pub(super) fn from_saved(text: &str) -> Self {
-        Self(Arc::new(std::sync::Mutex::new(text.to_owned())))
+    pub(super) fn from_saved(saved: &SavedLog) -> Self {
+        let mut saved = saved.clone();
+        for run in &mut saved.command_runs {
+            run.status.get_or_insert_with(|| "Interrupted".into());
+        }
+        Self {
+            data: Arc::new(std::sync::Mutex::new(saved)),
+            run: None,
+        }
     }
 
-    pub(super) fn update_saved(&self, saved: &mut String) -> bool {
-        let log = self.0.lock().unwrap();
+    pub(super) fn update_saved(&self, saved: &mut SavedLog) -> bool {
+        let log = self.data.lock().unwrap();
         if *log == *saved {
             return false;
         }
@@ -22,18 +50,63 @@ impl Log {
         true
     }
 
-    pub(super) fn push(&self, text: &str) {
-        let mut log = self.0.lock().unwrap();
-        log.push_str(text);
-        if log.len() > 96000 {
-            let cut = log.ceil_char_boundary(log.len() - 96000);
-            log.drain(..cut);
+    fn start(&self, command: &str) -> Self {
+        let mut log = self.data.lock().unwrap();
+        let id = log.command_runs.last().map_or(1, |run| run.id + 1);
+        if log.command_runs.len() >= 16 {
+            log.command_runs.remove(0);
+        }
+        log.command_runs.push(CommandRun {
+            id,
+            command: command.into(),
+            output: String::new(),
+            status: None,
+            truncated: false,
+        });
+        Self {
+            data: self.data.clone(),
+            run: Some(id),
         }
     }
 
-    pub(super) fn snapshot(&self) -> String {
-        self.0.lock().unwrap().clone()
+    fn finish(&self, status: String) {
+        if let Some(run) = self
+            .data
+            .lock()
+            .unwrap()
+            .command_runs
+            .iter_mut()
+            .find(|run| Some(run.id) == self.run)
+        {
+            run.status = Some(status);
+        }
     }
+
+    pub(super) fn push(&self, text: &str) {
+        let mut log = self.data.lock().unwrap();
+        if let Some(id) = self.run {
+            let Some(run) = log.command_runs.iter_mut().find(|run| run.id == id) else {
+                return;
+            };
+            run.truncated |= append_tail(&mut run.output, text, 6000);
+        } else {
+            append_tail(&mut log.terminal_output, text, 96000);
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> SavedLog {
+        self.data.lock().unwrap().clone()
+    }
+}
+
+fn append_tail(output: &mut String, text: &str, limit: usize) -> bool {
+    output.push_str(text);
+    if output.len() <= limit {
+        return false;
+    }
+    let cut = output.ceil_char_boundary(output.len() - limit);
+    output.drain(..cut);
+    true
 }
 
 #[cfg(test)]
@@ -58,7 +131,7 @@ mod tests {
         });
         let start = Instant::now();
         let observed = loop {
-            let text = log.snapshot();
+            let text = log.snapshot().terminal_output;
             if text.contains("stdout marker") && text.contains("[stderr] stderr marker") {
                 break !worker.is_finished();
             }
@@ -69,7 +142,7 @@ mod tests {
         };
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(worker.join().unwrap().unwrap_err().to_string(), "Stopped");
-        assert!(observed, "{}", log.snapshot());
+        assert!(observed, "{}", log.snapshot().terminal_output);
     }
     #[test]
     fn auto_approval_is_scoped_and_revocable() {
@@ -121,6 +194,8 @@ mod tests {
         for approved in [false, true] {
             let (tx, rx) = mpsc::channel();
             let root = dir.path().to_owned();
+            let log = Log::default();
+            let shared = log.clone();
             let task = thread::spawn(move || {
                 ask(
                     &root,
@@ -128,7 +203,7 @@ mod tests {
                     &[],
                     &tx,
                     &AtomicBool::new(false),
-                    &Log::default(),
+                    &shared,
                 )
             });
             let Event::Approve(request) = rx.recv_timeout(Duration::from_secs(5)).unwrap() else {
@@ -139,6 +214,12 @@ mod tests {
             request.decision.send(approved).unwrap();
             let (status, _) = task.join().unwrap().unwrap();
             assert_eq!(status, if approved { "Exit 0" } else { "Declined" });
+            let activity = log.snapshot();
+            assert_eq!(activity.command_runs.len(), 1);
+            assert_eq!(
+                activity.command_runs[0].status.as_deref(),
+                Some(status.as_str())
+            );
             assert_eq!(file.exists(), approved);
         }
     }
@@ -235,7 +316,10 @@ pub(super) fn ask(
         ensure!(!cancel.load(Ordering::Relaxed), "Stopped");
         match rx.recv_timeout(Duration::from_millis(150)) {
             Ok(true) => break,
-            Ok(false) => return Ok(("Declined".into(), "User declined. Do not retry.".into())),
+            Ok(false) => {
+                log.start(command).finish("Declined".into());
+                return Ok(("Declined".into(), "User declined. Do not retry.".into()));
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => bail!("Closed"),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
@@ -245,19 +329,23 @@ pub(super) fn ask(
         "Project folder changed during approval"
     );
     let _ = tx.send(Event::Running(Some(command.into())));
-    log.push(&format!("\n{}\nPS> {command}\n", root.display()));
+    let run = log.start(command);
     let result = execute_stream(
         root,
         command,
         cancel,
         Duration::from_secs(600),
-        Some(log.clone()),
+        Some(run.clone()),
     );
-    let status = result
-        .as_ref()
-        .map(|(s, _)| s.clone())
-        .unwrap_or_else(|e| e.to_string());
-    log.push(&format!("\n[{status}]\n"));
+    let status = match &result {
+        Ok((status, _)) => status.clone(),
+        Err(_) if cancel.load(Ordering::Relaxed) => "Stopped".into(),
+        Err(error) => {
+            run.push(&format!("\n{error}\n"));
+            "Failed".into()
+        }
+    };
+    run.finish(status);
     let _ = tx.send(Event::Running(None));
     result
 }

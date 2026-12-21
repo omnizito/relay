@@ -6,6 +6,9 @@ export function Integrations(props: { close: () => void; connections: () => void
   const [name, setName] = createSignal('')
   const [url, setUrl] = createSignal('')
   const [saving, setSaving] = createSignal(false)
+  const [setupOpened, setSetupOpened] = createSignal(false)
+  const servers = () => state.mcpServers.filter((server) => server.provider === provider())
+  const isAntigravity = () => state.providers[provider()]?.company === 'Google'
   async function save(operation: 'mcp_add' | 'mcp_remove', serverName: string) {
     if (saving()) return
     setSaving(true)
@@ -72,7 +75,7 @@ export function Integrations(props: { close: () => void; connections: () => void
             Add server
           </button>
         </form>
-        <For each={state.mcpServers.filter((server) => server.provider === provider())}>
+        <For each={servers()}>
           {(server) => (
             <div class="row integration-server">
               <div class="space">
@@ -91,6 +94,26 @@ export function Integrations(props: { close: () => void; connections: () => void
             </div>
           )}
         </For>
+        <Show when={isAntigravity() && servers().length}>
+          <div class="row wrap">
+            <button
+              onClick={async () => {
+                setSaving(true)
+                try {
+                  setSetupOpened(!!await action('antigravity_mcp_setup'))
+                } finally {
+                  setSaving(false)
+                }
+              }}
+              disabled={saving()}
+            >
+              Open Antigravity MCP setup
+            </button>
+            <Show when={setupOpened()}>
+              <span role="status">Use /mcp in the Antigravity window to authorize a server.</span>
+            </Show>
+          </div>
+        </Show>
       </Show>
       <div class="row end">
         <button onClick={props.connections}>Plugins and apps</button>

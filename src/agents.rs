@@ -310,17 +310,33 @@ impl Agent {
         let Some(exe) = self.locate() else {
             bail!("Install {} first, then refresh.", self.cli())
         };
-        console::spawn(&exe, self.login_args(), dirs::home_dir().as_deref(), None)
+        console::spawn(&exe, self.login_args(), dirs::home_dir().as_deref(), None).map(drop)
     }
 
     pub(crate) fn login_in_codex_home(self, home: &Path) -> Result<()> {
         let exe = self.locate().context("Install Codex first, then refresh")?;
-        console::spawn(&exe, self.login_args(), Some(home), Some(home))
+        console::spawn(&exe, self.login_args(), Some(home), Some(home)).map(drop)
     }
 
     pub(crate) fn open_console(self, args: &[&str], folder: &Path) -> Result<()> {
         let exe = self.locate().context("Install the provider CLI first")?;
-        console::spawn(&exe, args, Some(folder), None)
+        console::spawn(&exe, args, Some(folder), None).map(drop)
+    }
+
+    pub(crate) fn open_temporary_console(
+        self,
+        args: &[&str],
+        folder: tempfile::TempDir,
+    ) -> Result<()> {
+        let exe = self.locate().context("Install the provider CLI first")?;
+        let process = console::spawn(&exe, args, Some(folder.path()), None)?;
+        thread::spawn(move || {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+            unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) };
+            drop(folder);
+        });
+        Ok(())
     }
 }
 
@@ -332,7 +348,14 @@ impl Agent {
 mod console {
     use super::API_ENV;
     use anyhow::{Result, bail};
-    use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::Path};
+    use std::{
+        ffi::OsStr,
+        os::windows::{
+            ffi::OsStrExt,
+            io::{FromRawHandle, OwnedHandle},
+        },
+        path::Path,
+    };
     use windows_sys::Win32::{
         Foundation::CloseHandle,
         System::Threading::{
@@ -401,7 +424,7 @@ mod console {
         args: &[&str],
         dir: Option<&Path>,
         codex_home: Option<&Path>,
-    ) -> Result<()> {
+    ) -> Result<OwnedHandle> {
         let mut line = String::new();
         quote(&exe.to_string_lossy(), &mut line);
         for arg in args {
@@ -433,15 +456,14 @@ mod console {
         };
         if ok == 0 {
             bail!(
-                "Could not start sign-in: {}",
+                "Could not start the provider console: {}",
                 std::io::Error::last_os_error()
             );
         }
         unsafe {
             CloseHandle(info.hThread);
-            CloseHandle(info.hProcess);
+            Ok(OwnedHandle::from_raw_handle(info.hProcess))
         }
-        Ok(())
     }
 }
 

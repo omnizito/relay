@@ -94,6 +94,7 @@ try {
       toolRunning: false,
       running: null,
       terminal: '',
+      commandRuns: [],
       error: null,
       unreadable: 0,
       version: 'test',
@@ -646,6 +647,13 @@ try {
   await mcp.getByLabel('Provider').selectOption('0')
   await mcp.getByRole('button', { name: 'Remove docs' }).click()
   await mcp.getByRole('button', { name: 'Remove docs' }).waitFor({ state: 'hidden' })
+  await mcp.getByLabel('Provider').selectOption('2')
+  await mcp.getByLabel('Server name').fill('agy_docs')
+  await mcp.getByLabel('Server URL').fill('https://example.com/mcp')
+  await mcp.getByRole('button', { name: 'Add server' }).click()
+  await mcp.getByRole('button', { name: 'Open Antigravity MCP setup' }).click()
+  await mcp.getByText('Use /mcp in the Antigravity window to authorize a server.').waitFor()
+  assert.ok(await page.evaluate(() => window.calls.some(({ action }) => action === 'antigravity_mcp_setup')))
   await mcp.getByRole('button', { name: 'Done' }).click()
   await page.evaluate(() => {
     window.fixture.providers[1].quota_note = 'setup'
@@ -703,6 +711,24 @@ try {
   await page.getByTitle('Stop', { exact: true }).click()
   await liveReply.waitFor({ state: 'hidden' })
   await page.locator('.transcript article').getByText('Streaming start and more').waitFor()
+  await page.evaluate(() => {
+    window.fixture.commandRuns = [
+      { id: 1, command: 'cargo fmt', output: '', status: 'Exit 0' },
+      { id: 2, command: 'cargo check', output: 'compiler diagnostic', status: 'Exit 1' },
+      { id: 3, command: 'cargo test', output: 'running 3 tests', status: null },
+    ]
+  })
+  const commandActivity = page.locator('.command-activity')
+  await commandActivity.getByText('Completed', { exact: true }).waitFor()
+  const failure = commandActivity.locator('.command-run').filter({ hasText: 'cargo check' })
+  await failure.getByText('Exit 1', { exact: true }).waitFor()
+  await failure.locator('summary').click()
+  await failure.locator('pre').getByText('compiler diagnostic').waitFor()
+  await commandActivity.getByText('Running', { exact: true }).waitFor()
+  await page.evaluate(() => {
+    window.fixture.commandRuns[2].status = 'Exit 0'
+  })
+  await commandActivity.getByText('Running', { exact: true }).waitFor({ state: 'hidden' })
 
   const openReview = async (id) => page.evaluate((id) => {
     const state = window.fixture

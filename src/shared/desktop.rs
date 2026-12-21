@@ -311,6 +311,24 @@ impl Desktop {
                     .canonical_root()?;
                 r.save_permission(&root, agent, mode)?;
             }
+            "antigravity_mcp_setup" => {
+                let root = r
+                    .current
+                    .project
+                    .as_ref()
+                    .context("No linked project")?
+                    .canonical_root()?;
+                let servers = r
+                    .mcp_servers(&root)?
+                    .into_iter()
+                    .filter(|server| server.agent == Agent::Gemini)
+                    .collect::<Vec<_>>();
+                let workspace = mcp::antigravity_setup_workspace(&servers)?;
+                Agent::Gemini.open_temporary_console(
+                    &["--settings", r#"{"modelProvider":""}"#],
+                    workspace,
+                )?;
+            }
             "mcp_add" | "mcp_remove" => {
                 let root = r
                     .current
@@ -451,6 +469,7 @@ impl Desktop {
             .map(|(index, edit)| json!({"index":index,"path":edit.change.path}))
             .collect();
         let (partial, tool_running) = r.stream.snapshot();
+        let terminal = r.terminal_log.snapshot();
         let mcp_servers = project_root.as_ref().and_then(|root| r.mcp_servers(root).ok())
             .unwrap_or_default().into_iter()
             .map(|server| json!({"provider":server.agent as usize,"name":server.name,"url":server.url}))
@@ -463,7 +482,8 @@ impl Desktop {
             "measurements":r.current.measurements,
             "providers":providers,"active":r.active as usize,"ready":r.selection_ready(),"project":r.current.project,"notes":project::NOTES,
             "auto":r.auto_approve_enabled(),"approval":approval,"review":review,"appliedEdits":applied_edits,
-            "partial":partial,"toolRunning":tool_running,"running":r.running,"terminal":r.terminal_log.snapshot(),
+            "partial":partial,"toolRunning":tool_running,"running":r.running,
+            "terminal":terminal.terminal_output,"commandRuns":terminal.command_runs,
             "error":r.archive.error,"unreadable":r.archive.unreadable,"version":env!("CARGO_PKG_VERSION")})
     }
 }

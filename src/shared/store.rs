@@ -63,8 +63,8 @@ pub(super) struct Chat {
     pub(super) auto_compact_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) measurements: Vec<usage::Measurement>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    terminal_output: String,
+    #[serde(flatten)]
+    terminal: shell::SavedLog,
     #[serde(default)]
     pub(super) project: Option<project::Project>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -104,7 +104,8 @@ impl Chat {
             && self.selection.is_none()
             && default_compaction
             && self.project.is_none()
-            && self.terminal_output.is_empty()
+            && self.terminal.terminal_output.is_empty()
+            && self.terminal.command_runs.is_empty()
     }
     fn read(path: &Path) -> Result<Self> {
         let chat: Self = serde_json::from_slice(&protect(&fs::read(path)?, false)?)?;
@@ -415,14 +416,11 @@ impl Room {
             }
         }
         room.restore_model();
-        room.terminal_log = shell::Log::from_saved(&room.current.terminal_output);
+        room.terminal_log = shell::Log::from_saved(&room.current.terminal);
         room
     }
     pub(super) fn sync_terminal_output(&mut self) {
-        if self
-            .terminal_log
-            .update_saved(&mut self.current.terminal_output)
-        {
+        if self.terminal_log.update_saved(&mut self.current.terminal) {
             self.archive.changed(true);
         }
     }
@@ -457,7 +455,7 @@ impl Room {
         let next = self.threads.remove(i);
         self.new_chat();
         self.current = next;
-        self.terminal_log = shell::Log::from_saved(&self.current.terminal_output);
+        self.terminal_log = shell::Log::from_saved(&self.current.terminal);
         self.restore_model();
         self.current.last_active = None;
         self.archive.changed(false);
@@ -489,7 +487,7 @@ impl Room {
                     std::mem::take(&mut chat.draft),
                     chat.selection.take(),
                     chat.project.take(),
-                    std::mem::take(&mut chat.terminal_output),
+                    std::mem::take(&mut chat.terminal),
                     std::mem::take(&mut chat.auto_compact),
                     chat.auto_compact_tokens.take(),
                 ))
@@ -503,10 +501,9 @@ impl Room {
             && let Err(e) = chat.save(dir)
         {
             (chat.name, chat.pinned, chat.last_active) = old;
-            if let Some((history, draft, selection, project, terminal_output, enabled, tokens)) =
-                previous
+            if let Some((history, draft, selection, project, terminal, enabled, tokens)) = previous
             {
-                chat.terminal_output = terminal_output;
+                chat.terminal = terminal;
                 chat.project = project;
                 chat.history = history;
                 chat.draft = draft;
@@ -523,7 +520,7 @@ impl Room {
     }
     pub(super) fn clear_current(&mut self) {
         self.sync_terminal_output();
-        let terminal_output = std::mem::take(&mut self.current.terminal_output);
+        let terminal = std::mem::take(&mut self.current.terminal);
         let project = self.current.project.take();
         let selection = self.current.selection.take();
         let old = std::mem::take(&mut self.current.history);
@@ -532,7 +529,7 @@ impl Room {
         let tokens = self.current.auto_compact_tokens.take();
         self.archive.changed(false);
         if !self.archive.flush(&mut self.current) {
-            self.current.terminal_output = terminal_output;
+            self.current.terminal = terminal;
             self.current.history = old;
             self.current.selection = selection;
             self.current.project = project;
@@ -607,27 +604,51 @@ mod tests {
         let mut room = open();
         room.terminal_log.push("PS> first\n日本語 output\n");
         room.new_chat();
-        assert!(room.terminal_log.snapshot().is_empty());
+        assert!(room.terminal_log.snapshot().terminal_output.is_empty());
         room.terminal_log.push("PS> second\nunfinished output");
+        let mut saved = room.terminal_log.snapshot();
+        saved.command_runs.push(shell::CommandRun {
+            id: 1,
+            command: "cargo test".into(),
+            output: "Running tests".into(),
+            status: None,
+            truncated: false,
+        });
+        room.terminal_log = shell::Log::from_saved(&saved);
         room.finish();
         drop(room);
 
         let mut room = open();
         assert_eq!(
-            room.terminal_log.snapshot(),
+            room.terminal_log.snapshot().command_runs[0]
+                .status
+                .as_deref(),
+            Some("Interrupted")
+        );
+        assert_eq!(
+            room.terminal_log.snapshot().terminal_output,
             "PS> second\nunfinished output"
         );
         room.restore(0);
-        assert_eq!(room.terminal_log.snapshot(), "PS> first\n日本語 output\n");
+        assert!(room.terminal_log.snapshot().command_runs.is_empty());
+        assert_eq!(
+            room.terminal_log.snapshot().terminal_output,
+            "PS> first\n日本語 output\n"
+        );
         room.terminal_log.push("[Exit 0]\n");
         room.finish();
         let mut room = open();
-        assert!(room.terminal_log.snapshot().ends_with("[Exit 0]\n"));
+        assert!(
+            room.terminal_log
+                .snapshot()
+                .terminal_output
+                .ends_with("[Exit 0]\n")
+        );
         room.apply_chat_action(1, ChatAction::Delete);
         room.clear_current();
         let room = open();
         assert!(room.threads.is_empty());
-        assert!(room.terminal_log.snapshot().is_empty());
+        assert!(room.terminal_log.snapshot().terminal_output.is_empty());
     }
     #[test]
     fn new_chat_uses_last_explicit_choice_even_after_opening_an_older_chat_and_restarting() {

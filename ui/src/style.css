@@ -912,6 +912,71 @@ article:hover .author button,
   max-height: 23vh;
   color: #c5d6cd;
 }
+.command-activity {
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #101113;
+}
+.command-activity summary {
+  cursor: pointer;
+  list-style: none;
+  min-width: 0;
+  padding: 8px 12px;
+  font-size: 12px;
+}
+.command-activity summary::-webkit-details-marker {
+  display: none;
+}
+.command-activity > summary {
+  color: var(--muted);
+}
+.command-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 23vh;
+}
+.command-run {
+  border-top: 1px solid var(--line);
+}
+.command-run summary:hover {
+  background: var(--hover);
+}
+.command-icon {
+  display: inline-flex;
+  color: var(--muted);
+}
+.command-icon.complete {
+  color: var(--mint);
+}
+.command-icon.failed {
+  color: var(--warn);
+}
+.command-status {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.command-run[open] .command-chevron {
+  transform: rotate(90deg);
+}
+.command-full {
+  display: block;
+  padding: 2px 12px 6px 35px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.command-spinner {
+  color: var(--mint);
+  animation: rotate 1.2s linear infinite;
+}
+.command-run pre {
+  padding: 6px 12px 12px 35px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 16vh;
+  color: #c5d6cd;
+}
 .approval {
   padding: 16px;
   max-height: 36vh;
@@ -1246,6 +1311,7 @@ article:hover .author button,
     transition: none;
   }
   .activity-mark path,
+  .command-spinner,
   .reply-caret,
   .rail .filled {
     animation: none;

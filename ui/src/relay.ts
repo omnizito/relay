@@ -88,6 +88,7 @@ type State = {
   toolRunning: boolean
   running: string | null
   terminal: string
+  commandRuns: { id: number; command: string; output: string; status: string | null; truncated: boolean }[]
   error: string | null
   unreadable: number
   version: string
@@ -132,6 +133,7 @@ export const [state, setState] = createStore<State>({
   toolRunning: false,
   running: null,
   terminal: '',
+  commandRuns: [],
   error: null,
   unreadable: 0,
   version: '',

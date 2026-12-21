@@ -101,7 +101,7 @@ function App() {
     showContext(false)
     focus()
   }
-  const empty = () => !state.history.length && !state.terminal
+  const empty = () => !state.history.length && !state.terminal && !state.commandRuns?.length
   let trigger!: HTMLButtonElement
   let editor!: HTMLTextAreaElement, filter!: HTMLInputElement
   const focus = () => requestAnimationFrame(() => editor?.focus())

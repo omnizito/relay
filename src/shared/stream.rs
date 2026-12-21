@@ -169,6 +169,7 @@ impl Content {
                     _ => {}
                 }
             }
+            Agent::Gemini if event["event"] == "result" => self.tools.clear(),
             Agent::Gemini => {}
         }
     }
@@ -179,6 +180,7 @@ pub(super) struct Output {
     pub(super) text: String,
     pub(super) limits: Vec<Limit>,
     pub(super) usage: Option<usage::Measurement>,
+    pub(super) failure: Option<&'static str>,
 }
 
 pub(super) fn read(pipe: impl Read, agent: Agent, model: &str, preview: &Preview) -> Output {
@@ -198,6 +200,21 @@ pub(super) fn read(pipe: impl Read, agent: Agent, model: &str, preview: &Preview
             continue;
         };
         preview.data.lock().unwrap().receive(agent, &event);
+        if agent == Agent::Gemini && event["event"] == "result" {
+            output.failure = match event["result"]["status"].as_str() {
+                Some("SUCCESS") => None,
+                Some("TIMEOUT" | "TIMED_OUT" | "DEADLINE_EXCEEDED") => {
+                    Some("Antigravity timed out before finishing the reply.")
+                }
+                Some("CANCELLED" | "CANCELED") => Some("Antigravity cancelled the reply."),
+                Some("RATE_LIMITED" | "RESOURCE_EXHAUSTED") => Some(
+                    "Antigravity reported a usage or rate limit. Check Usage before trying again.",
+                ),
+                _ => Some(
+                    "Antigravity returned an error. Check sign-in, model availability, and any connected MCP servers.",
+                ),
+            };
+        }
         if let Some(record) = usage::parse(agent, model, &event) {
             // Each process accepts exactly one provider turn.
             output.usage = Some(record);
@@ -234,6 +251,24 @@ pub(super) fn read(pipe: impl Read, agent: Agent, model: &str, preview: &Preview
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn antigravity_failure_clears_active_tools_and_hides_provider_diagnostics() {
+        let preview = Preview::default();
+        let fixture = concat!(
+            r#"{"event":"step_update","step_update":{"step_type":"tool","step_index":1,"state":"ACTIVE"}}"#,
+            "\n",
+            r#"{"event":"result","result":{"status":"TIMEOUT","error":"private provider diagnostic"}}"#,
+            "\n"
+        );
+        let output = read(fixture.as_bytes(), Agent::Gemini, "gemini", &preview);
+        assert_eq!(
+            output.failure,
+            Some("Antigravity timed out before finishing the reply.")
+        );
+        assert_eq!(preview.snapshot(), (String::new(), false));
+        assert!(output.text.is_empty());
+    }
 
     #[test]
     fn provider_updates_show_text_and_tools_without_reasoning_or_arguments() {

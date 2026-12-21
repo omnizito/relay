@@ -1,5 +1,5 @@
 import { For, Show, createSignal, createEffect, on } from 'solid-js'
-import { Check, ChevronDown, ChevronRight, Copy, Terminal, UserRound, Zap } from 'lucide-solid'
+import { Check, ChevronDown, ChevronRight, CircleMinus, CircleX, Copy, LoaderCircle, Terminal, UserRound, Zap } from 'lucide-solid'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import hljs from 'highlight.js/lib/common'
@@ -199,7 +199,47 @@ export function Shell() {
   )
   return (
     <>
-      <Show when={(state.terminal || state.running) && !state.approval && !state.review}>
+      <Show when={state.commandRuns?.length && !state.approval && !state.review}>
+        <details class="command-activity" open>
+          <summary class="row"><Terminal /> Command activity</summary>
+          <ol class="command-list scroll">
+            <For each={state.commandRuns.map((run) => run.id).reverse()}>
+              {(id) => {
+                const run = () => state.commandRuns.find((item) => item.id === id)!
+                const status = () => run().status
+                const complete = () => status() === 'Exit 0'
+                const paused = () => ['Stopped', 'Declined', 'Interrupted'].includes(status() ?? '')
+                return (
+                  <li>
+                    <details class="command-run">
+                      <summary class="row">
+                        <span class="command-icon" classList={{ complete: complete(), failed: !!status() && !complete() && !paused() }} aria-hidden="true">
+                          <Show when={status()} fallback={<LoaderCircle class="command-spinner" />}>
+                            <Show when={complete()} fallback={paused() ? <CircleMinus /> : <CircleX />}>
+                              <Check />
+                            </Show>
+                          </Show>
+                        </span>
+                        <code class="space truncate" title={run().command}>{run().command}</code>
+                        <span class="command-status">
+                          {complete() ? 'Completed' : status() ?? 'Running'}
+                        </span>
+                        <ChevronRight class="command-chevron" />
+                      </summary>
+                      <code class="command-full">{run().command}</code>
+                      <pre class="scroll">
+                        {run().truncated ? '[Earlier output omitted]\n' : ''}
+                        {run().output || (!status() ? 'Waiting for output…' : 'No output')}
+                      </pre>
+                    </details>
+                  </li>
+                )
+              }}
+            </For>
+          </ol>
+        </details>
+      </Show>
+      <Show when={state.terminal && !state.approval && !state.review}>
         <div class="shell">
           <button class="row wide" onClick={() => expand(!expanded())}>
             <Terminal />

@@ -78,17 +78,54 @@ pub(super) fn configure(
             cmd.arg("--mcp-config").arg(file);
         }
         Agent::Gemini => {
-            let folder = dir.join(".agents");
-            std::fs::create_dir(&folder)?;
-            std::fs::write(folder.join("mcp_config.json"), serde_json::to_vec(&config)?)?;
+            write_antigravity_config(dir, &config)?;
         }
     }
     Ok(())
 }
 
+fn write_antigravity_config(dir: &Path, config: &Value) -> Result<()> {
+    let folder = dir.join(".agents");
+    std::fs::create_dir(&folder)?;
+    std::fs::write(folder.join("mcp_config.json"), serde_json::to_vec(config)?)?;
+    Ok(())
+}
+
+pub(super) fn antigravity_setup_workspace(servers: &[Server]) -> Result<tempfile::TempDir> {
+    ensure!(!servers.is_empty(), "Add an Antigravity MCP server first");
+    let dir = tempfile::tempdir()?;
+    // Use the same config as a Relay turn in a workspace with no project hooks or user files.
+    configure(
+        &mut Command::new(Agent::Gemini.exe()),
+        Agent::Gemini,
+        dir.path(),
+        servers,
+    )?;
+    Ok(dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn antigravity_setup_uses_an_isolated_workspace_and_validated_servers() {
+        let server = Server {
+            agent: Agent::Gemini,
+            name: "docs".into(),
+            url: "https://example.com/mcp".into(),
+        };
+        let workspace = antigravity_setup_workspace(std::slice::from_ref(&server)).unwrap();
+        let path = workspace.path().join(".agents/mcp_config.json");
+        let config: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            config,
+            json!({"mcpServers":{"docs":{"serverUrl":server.url}}})
+        );
+        let mut invalid = server;
+        invalid.agent = Agent::Claude;
+        assert!(antigravity_setup_workspace(&[invalid]).is_err());
+    }
 
     #[test]
     fn prepares_only_the_selected_providers_remote_config() {

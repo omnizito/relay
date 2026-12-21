@@ -439,6 +439,7 @@ pub(super) fn run(
                     text: turn.text,
                     usage: turn.tokens.finish(model),
                     limits: vec![],
+                    failure: None,
                 });
             }
         }

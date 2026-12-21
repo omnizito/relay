@@ -369,6 +369,7 @@ fn reply(
     preview: &stream::Preview,
     mut report: impl FnMut(usage::Measurement),
 ) -> Result<(String, Vec<Limit>)> {
+    const ANTIGRAVITY_TIMEOUT_SECS: u64 = 600;
     let auth = codex_home.map_or_else(|| a.probe(None), |home| a.probe_in_codex_home(home));
     ensure!(
         auth == Auth::Connected,
@@ -463,7 +464,7 @@ fn reply(
                 "--output-format",
                 "stream-json",
                 "--print-timeout",
-                "300s",
+                &format!("{ANTIGRAVITY_TIMEOUT_SECS}s"),
                 "--print",
                 "",
             ]);
@@ -496,15 +497,20 @@ fn reply(
     let read_model = model.to_owned();
     let reader = thread::spawn(move || stream::read(stdout, a, &read_model, &live));
     let started = Instant::now();
+    let timeout = if a == Agent::Gemini {
+        ANTIGRAVITY_TIMEOUT_SECS + 5
+    } else {
+        305
+    };
     let status = loop {
         let stopped = cancel.load(Ordering::Relaxed);
-        if stopped || started.elapsed() > Duration::from_secs(305) {
+        if stopped || started.elapsed() > Duration::from_secs(timeout) {
             let _ = child.kill();
             let _ = child.wait();
             if stopped {
                 bail!("Stopped");
             }
-            bail!("{} did not finish within 305 seconds", a.cli());
+            bail!("{} did not finish within {timeout} seconds", a.cli());
         }
         if let Some(status) = child.try_wait()? {
             break status;
@@ -515,6 +521,7 @@ fn reply(
         mut text,
         limits,
         usage,
+        failure,
     } = reader.join().unwrap_or_default();
     let tier = usage::finish_tier(tier_trace, completions);
     if let Some(mut record) = usage {
@@ -526,6 +533,9 @@ fn reply(
         && !last.trim().is_empty()
     {
         text = last.trim().into();
+    }
+    if let Some(message) = failure {
+        bail!("{message}");
     }
     ensure!(
         status.success() && !text.is_empty(),

@@ -406,7 +406,7 @@ impl Project {
         self.ensure_notes()?;
         let _lock = self.lock()?;
         let notes = self.excerpts()?;
-        let mut checks = String::new();
+        let mut checks = Vec::new();
         let result = broker::turn(
             &self.root,
             |envelope_bytes| render_prompt(&request(&notes, envelope_bytes), &notes),
@@ -416,7 +416,7 @@ impl Project {
                     .as_ref()
                     .map(|r| r.0.as_str())
                     .unwrap_or("Interrupted or unavailable");
-                checks.push_str(&format!("\n{status} · {cmd}"));
+                checks.push(status.to_owned());
                 result
             },
             invoke,
@@ -424,16 +424,15 @@ impl Project {
             record,
         );
         let mut author = by.to_owned();
-        if !checks.is_empty() {
+        let summary = if checks.is_empty() {
+            String::new()
+        } else {
             author.push_str("\n\nPowerShell results");
-            for line in checks.lines().skip(1) {
-                author.push_str(&format!(
-                    "\n- {}",
-                    line.split(" · ").next().unwrap_or_default()
-                ));
+            for status in &checks {
+                author.push_str(&format!("\n- {status}"));
             }
-            checks.insert_str(0, "\n\nPowerShell");
-        }
+            format!("\n\nPowerShell · {}", checks.join(" · "))
+        };
         match result {
             Ok((answer, limits, changed)) => {
                 let changes = if changed.is_empty() {
@@ -445,11 +444,11 @@ impl Project {
                 let body = self.record(by, &answer).unwrap_or_else(|e| {
                     format!("{answer}\n\nRelay could not finish updating project memory: {e}")
                 });
-                Ok((format!("{body}\n\n{changes}{checks}"), limits))
+                Ok((format!("{body}\n\n{changes}{summary}"), limits))
             }
             Err(err) => {
                 self.append("Handoff",&format!("## {} · {author}\n\nTurn interrupted or failed. Check project files for partial changes before continuing.",stamp()))?;
-                bail!("{err}{checks}")
+                bail!("{err}{summary}")
             }
         }
     }
@@ -519,6 +518,45 @@ mod tests {
     }
 
     #[test]
+    fn project_cargo_config_can_be_discovered_read_and_edited() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join(".cargo")).unwrap();
+        let config = root.join(".cargo/config.toml");
+        fs::write(&config, "[build]\njobs = 2\n").unwrap();
+        fs::write(root.join(".cargo/credentials.toml"), "synthetic").unwrap();
+
+        let mut files = vec![];
+        broker::inventory(root, root, &mut files, 0).unwrap();
+        assert_eq!(files, [".cargo/config.toml"]);
+
+        let mut round = 0;
+        broker::turn(
+            root,
+            |_| String::new(),
+            no_shell,
+            |input| {
+                round += 1;
+                let reply = if round == 1 {
+                    r#"RELAY_READ [".cargo/config.toml"]"#
+                } else {
+                    assert!(input.contains("jobs = 2"));
+                    r#"RELAY_EDIT [{"path":".cargo/config.toml","find":"jobs = 2","replace":"jobs = 3"}]"#
+                };
+                Ok((reply.into(), vec![]))
+            },
+            |_, changes, _| {
+                assert_eq!(changes[0].path, ".cargo/config.toml");
+                assert_eq!(fs::read_to_string(&config).unwrap(), "[build]\njobs = 2\n");
+                Ok(true)
+            },
+            ignore_edit,
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(config).unwrap(), "[build]\njobs = 3\n");
+    }
+
+    #[test]
     fn project_fails_closed_for_outside_paths_and_stale_edits() {
         let tmp = tempfile::tempdir().unwrap();
         for path in [
@@ -526,6 +564,10 @@ mod tests {
             "./else",
             "C:/data",
             "src/.env",
+            ".cargo/credentials.toml",
+            ".cargo/../outside",
+            "src/.cargo/config.toml",
+            ".cargo/config.toml/extra",
             "secret.json",
             "src/../../a",
             "a:b",

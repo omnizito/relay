@@ -2,6 +2,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 pub(super) const MAX_ROUNDS: usize = 10;
+const CARGO_CONFIG: &str = ".cargo/config.toml";
 
 fn allowed(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
@@ -49,7 +50,8 @@ fn reserved_device(stem: &str) -> bool {
 }
 fn resolve(root: &Path, path: &str) -> Result<PathBuf> {
     ensure!(
-        path.len() <= 512 && path.split('/').all(allowed),
+        path.len() <= 512
+            && (path.eq_ignore_ascii_case(CARGO_CONFIG) || path.split('/').all(allowed)),
         "Unavailable project path: {path}"
     );
     let mut file = root.to_owned();
@@ -71,6 +73,13 @@ pub(super) fn inventory(
 ) -> Result<()> {
     if depth > 12 {
         return Ok(());
+    }
+    if depth == 0
+        && files.len() < 800
+        && let Ok(config) = resolve(root, CARGO_CONFIG)
+        && config.is_file()
+    {
+        files.push(CARGO_CONFIG.into());
     }
     for entry in fs::read_dir(path)?.flatten() {
         if files.len() >= 800 {
