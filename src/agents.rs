@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
     env,
@@ -99,6 +99,15 @@ impl Agent {
         project: Option<&Path>,
         args: &[&str],
     ) -> std::result::Result<std::process::Output, Auth> {
+        self.query_with_home(project, args, None)
+    }
+
+    pub(crate) fn query_with_home(
+        self,
+        project: Option<&Path>,
+        args: &[&str],
+        codex_home: Option<&Path>,
+    ) -> std::result::Result<std::process::Output, Auth> {
         let Some(path) = self.locate() else {
             return Err(Auth::Missing);
         };
@@ -112,6 +121,9 @@ impl Agent {
         }
         for key in API_ENV {
             cmd.env_remove(key);
+        }
+        if let Some(home) = codex_home {
+            cmd.env("CODEX_HOME", home);
         }
         #[cfg(windows)]
         {
@@ -164,12 +176,20 @@ impl Agent {
         })
     }
     pub fn probe(self, project: Option<&Path>) -> Auth {
+        self.probe_with_home(project, None)
+    }
+
+    pub(crate) fn probe_in_codex_home(self, home: &Path) -> Auth {
+        self.probe_with_home(Some(home), Some(home))
+    }
+
+    fn probe_with_home(self, project: Option<&Path>, codex_home: Option<&Path>) -> Auth {
         let args: &[&str] = match self {
             Self::ChatGpt => &["login", "status"],
             Self::Claude => &["auth", "status", "--json"],
             Self::Gemini => &["--settings", r#"{"modelProvider":""}"#, "login", "--status"],
         };
-        let output = match self.query(project, args) {
+        let output = match self.query_with_home(project, args, codex_home) {
             Ok(o) => o,
             Err(a) => return a,
         };
@@ -222,8 +242,12 @@ impl Agent {
                     .lines()
                     .filter_map(|line| {
                         let (id, label) = line.split_once('\t')?;
-                        (id.starts_with("gemini-") && !id.contains("orchestrator"))
-                            .then(|| (id.to_string(), label.trim().to_owned()))
+                        (!id.is_empty()
+                            && !label.trim().is_empty()
+                            && id.bytes().all(|c| {
+                                c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')
+                            }))
+                        .then(|| (id.to_string(), label.trim().to_owned()))
                     })
                     .collect()
             }
@@ -286,7 +310,17 @@ impl Agent {
         let Some(exe) = self.locate() else {
             bail!("Install {} first, then refresh.", self.cli())
         };
-        console::spawn(&exe, self.login_args(), dirs::home_dir().as_deref())
+        console::spawn(&exe, self.login_args(), dirs::home_dir().as_deref(), None)
+    }
+
+    pub(crate) fn login_in_codex_home(self, home: &Path) -> Result<()> {
+        let exe = self.locate().context("Install Codex first, then refresh")?;
+        console::spawn(&exe, self.login_args(), Some(home), Some(home))
+    }
+
+    pub(crate) fn open_console(self, args: &[&str], folder: &Path) -> Result<()> {
+        let exe = self.locate().context("Install the provider CLI first")?;
+        console::spawn(&exe, args, Some(folder), None)
     }
 }
 
@@ -340,10 +374,12 @@ mod console {
     }
 
     // The current environment without API keys, so sign-in uses the subscription.
-    pub(super) fn environment() -> Vec<u16> {
+    pub(super) fn environment(codex_home: Option<&Path>) -> Vec<u16> {
         let mut block = Vec::new();
         for (key, value) in std::env::vars_os() {
-            if API_ENV.iter().any(|k| key.eq_ignore_ascii_case(k)) {
+            if API_ENV.iter().any(|k| key.eq_ignore_ascii_case(k))
+                || (codex_home.is_some() && key.eq_ignore_ascii_case("CODEX_HOME"))
+            {
                 continue;
             }
             block.extend(key.encode_wide());
@@ -351,11 +387,21 @@ mod console {
             block.extend(value.encode_wide());
             block.push(0);
         }
+        if let Some(home) = codex_home {
+            block.extend("CODEX_HOME=".encode_utf16());
+            block.extend(home.as_os_str().encode_wide());
+            block.push(0);
+        }
         block.push(0);
         block
     }
 
-    pub(super) fn spawn(exe: &Path, args: &[&str], dir: Option<&Path>) -> Result<()> {
+    pub(super) fn spawn(
+        exe: &Path,
+        args: &[&str],
+        dir: Option<&Path>,
+        codex_home: Option<&Path>,
+    ) -> Result<()> {
         let mut line = String::new();
         quote(&exe.to_string_lossy(), &mut line);
         for arg in args {
@@ -365,7 +411,7 @@ mod console {
         let mut line: Vec<u16> = line.encode_utf16().chain([0]).collect();
         let exe = wide(exe.as_os_str());
         let dir = dir.map(|d| wide(d.as_os_str()));
-        let env = environment();
+        let env = environment(codex_home);
         let startup = STARTUPINFOW {
             cb: size_of::<STARTUPINFOW>() as u32,
             ..Default::default()
@@ -467,7 +513,7 @@ mod tests {
     }
     #[test]
     fn console_environment_drops_api_keys() {
-        let env = String::from_utf16_lossy(&console::environment());
+        let env = String::from_utf16_lossy(&console::environment(None));
         assert!(env.ends_with("\0\0"));
         for key in API_ENV {
             assert!(

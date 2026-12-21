@@ -1,4 +1,4 @@
-import { For, Show, createSignal, createEffect, on, onCleanup, onMount } from 'solid-js'
+import { For, Show, createSignal, onCleanup, onMount } from 'solid-js'
 import {
   Check,
   ChevronDown,
@@ -7,6 +7,9 @@ import {
   Zap,
   RotateCcw,
   Infinity as InfinityIcon,
+  Asterisk,
+  Sparkles,
+  Terminal,
 } from 'lucide-solid'
 import { chatGPT, state, busy, model, name, effort, provider, action } from './relay'
 
@@ -61,6 +64,7 @@ export function resetLabel(reset: number, now: number) {
 export function Usage() {
   const [expanded, expand] = createSignal(true)
   const [now, setNow] = createSignal(Date.now())
+  const [codexLoginOpened, setCodexLoginOpened] = createSignal(false)
   onMount(() => {
     const timer = setInterval(() => setNow(Date.now()), 30000)
     onCleanup(() => clearInterval(timer))
@@ -74,58 +78,138 @@ export function Usage() {
         <Refresh />
       </div>
       <Show when={expanded()}>
-        <For each={state.providers}>
-          {(p, i) => (
-            <div class="client">
-              <div class="row" title={p.auth}>
-                <i classList={{ online: p.auth === 'Signed in' }} />
-                {p.name}
-                <span class="space" />
-                <Show
-                  when={signedOut(p)}
-                  fallback={
-                    <small>{p.loading ? 'Checking…' : p.limits.length ? '' : p.auth}</small>
-                  }
-                >
-                  <Connect index={i()} auth={p.auth} />
-                </Show>
-              </div>
-              <div class="limits">
-                <For each={p.limits}>
-                  {(limit) => {
-                    const reset = () => (limit.reset ? new Date(limit.reset * 1000) : null)
-                    const expired = () => !!limit.reset && limit.reset * 1000 <= now()
-                    const left = () => Math.min(100, Math.max(0, Math.round(limit.remaining)))
-                    return (
-                      <div
-                        title={
-                          limit.window +
-                          ' remaining' +
-                          (reset() ? ' · Resets ' + reset()!.toLocaleString() : '')
-                        }
+        <div class="usage-cards scroll">
+          <For each={state.providers}>
+            {(p, i) => (
+              <section class="client" data-provider={p.name} aria-label={p.name + ' usage'}>
+                <div class="row client-heading" title={p.auth}>
+                  <span class="client-icon" aria-hidden="true">
+                    {p.company === 'Anthropic' ? (
+                      <Asterisk />
+                    ) : p.company === 'Google' ? (
+                      <Sparkles />
+                    ) : (
+                      <Terminal />
+                    )}
+                  </span>
+                  <strong class="truncate">{p.name}</strong>
+                  <span class="space" />
+                  <Show
+                    when={signedOut(p)}
+                    fallback={
+                      <Show
+                        when={p.limits.length && p.auth === 'Signed in'}
+                        fallback={<small>{p.loading ? 'Checking…' : p.auth}</small>}
                       >
-                        <div class="row">
-                          {limit.window}
-                          <span class="space" />
-                          {expired() ? 'Refresh' : left() + '%'}
-                        </div>
-                        <div class="meter">
-                          <div
-                            classList={{ low: left() <= 15 }}
-                            style={{ width: expired() ? '0' : left() + '%' }}
-                          />
-                        </div>
-                        <Show when={limit.reset && !expired()}>
-                          <div class="reset">{resetLabel(limit.reset!, now())}</div>
-                        </Show>
+                        <i class="online" />
+                      </Show>
+                    }
+                  >
+                    <Connect index={i()} auth={p.auth} />
+                  </Show>
+                </div>
+                <Show when={p.liveReplies != null && !p.loading && p.auth !== 'Install'}>
+                  <Show
+                    when={!p.liveReplies}
+                    fallback={
+                      <small class="quota-setup">
+                        {p.profileConnections
+                          ? 'This project uses the existing Codex profile'
+                          : 'Live replies enabled'}
+                      </small>
+                    }
+                  >
+                    <button
+                      class="connect quota-setup"
+                      title="Sign in to a separate Codex profile for Relay"
+                      disabled={busy()}
+                      onClick={async () => setCodexLoginOpened(!!(await action('codex_stream_login')))}
+                    >
+                      Enable live replies
+                    </button>
+                    <Show when={codexLoginOpened()}>
+                      <p class="stream-signin">Sign in with Codex, then refresh Usage.</p>
+                    </Show>
+                  </Show>
+                </Show>
+                <Show when={p.quota_note === 'setup' && !p.loading}>
+                  <button
+                    class="connect quota-setup"
+                    title="Trust an empty Relay folder in Claude Code for usage checks"
+                    disabled={busy()}
+                    onClick={() => action('claude_usage_setup')}
+                  >
+                    Enable usage
+                  </button>
+                </Show>
+                <Show when={p.quota_note === 'unavailable' && !p.loading}>
+                  <small class="quota-setup">
+                    {p.limits.length ? 'Showing last reported usage' : 'Usage unavailable'}
+                  </small>
+                </Show>
+                <For each={[...new Set(p.limits.map((limit) => limit.group))]}>
+                  {(group) => (
+                    <div class="quota-group">
+                      <Show when={group}>
+                        <div class="limit-group">{group}</div>
+                      </Show>
+                      <div class="limits">
+                        <For each={p.limits.filter((limit) => limit.group === group)}>
+                          {(limit) => {
+                            const reset = () => (limit.reset ? new Date(limit.reset * 1000) : null)
+                            const expired = () => !!limit.reset && limit.reset * 1000 <= now()
+                            const left = () =>
+                              Math.min(100, Math.max(0, Math.round(limit.remaining)))
+                            return (
+                              <div
+                                title={
+                                  limit.window +
+                                  ' remaining' +
+                                  (reset() ? ' · Resets ' + reset()!.toLocaleString() : '')
+                                }
+                              >
+                                <div class="row quota-heading">
+                                  {limit.window}
+                                  <span class="space" />
+                                  <span
+                                    class="quota-value"
+                                    classList={{ low: !expired() && left() <= 15 }}
+                                  >
+                                    {expired() ? 'Refresh' : left() + '%'}
+                                  </span>
+                                </div>
+                                <div
+                                  class="meter"
+                                  role={expired() ? undefined : 'meter'}
+                                  aria-label={limit.window + ' remaining'}
+                                  aria-valuemin={0}
+                                  aria-valuemax={100}
+                                  aria-valuenow={expired() ? undefined : left()}
+                                >
+                                  <div
+                                    classList={{ low: left() <= 15 }}
+                                    style={{ width: expired() ? '0' : left() + '%' }}
+                                  />
+                                </div>
+                                <Show when={(limit.reset || limit.reset_label) && !expired()}>
+                                  <div class="reset" title={limit.reset_label}>
+                                    {limit.reset
+                                      ? resetLabel(limit.reset, now())
+                                      : limit.reset_label}
+                                  </div>
+                                </Show>
+                              </div>
+                            )
+                          }}
+                        </For>
                       </div>
-                    )
-                  }}
+                    </div>
+                  )}
                 </For>
-              </div>
-            </div>
-          )}
-        </For>
+              </section>
+            )}
+          </For>
+        </div>
       </Show>
     </section>
   )
@@ -133,11 +217,13 @@ export function Usage() {
 
 export function ModelPicker(props: { anchor: DOMRect }) {
   const [list, showList] = createSignal(!model())
-  const [level, setLevel] = createSignal(0)
+  const [preview, setPreview] = createSignal<{ effort: string }>()
   const levels = () => model()?.efforts.filter((v) => v !== 'persistent') ?? []
   const persistent = () =>
     chatGPT() && model()?.id === 'gpt-6.3-astra' && model()?.efforts.includes('persistent')
-  const [continuous, setContinuous] = createSignal(false)
+  const current = () => preview()?.effort ?? provider()?.effort ?? ''
+  const continuous = () => current() === 'persistent'
+  const level = () => (continuous() ? max() : levels().indexOf(current()))
   const max = () => levels().length - 1
   const label = () => (continuous() ? 'Persistent' : effort(levels()[level()] ?? ''))
   const ratio = () => (max() > 0 ? Math.max(0, level()) / max() : 0)
@@ -146,42 +232,19 @@ export function ModelPicker(props: { anchor: DOMRect }) {
   const left = Math.round(
     Math.max(8, Math.min(window.innerWidth - 264, a.left + a.width / 2 - 128)),
   )
-  createEffect(() => {
-    const current = provider()?.effort
-    setContinuous(current === 'persistent')
-    setLevel(current === 'persistent' ? max() : levels().indexOf(current))
-  })
-  // The effort name slides in from the direction the slider moved.
-  let labelEl: HTMLElement | undefined
-  let shownLevel = level()
-  createEffect(
-    on(
-      label,
-      () => {
-        const dir = level() >= shownLevel ? 1 : -1
-        shownLevel = level()
-        if (!labelEl || matchMedia('(prefers-reduced-motion: reduce)').matches) return
-        labelEl.animate(
-          [
-            { opacity: 0.2, transform: `translateX(${dir * 10}px)` },
-            { opacity: 1, transform: 'none' },
-          ],
-          { duration: 300, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' },
-        )
-      },
-      { defer: true },
-    ),
-  )
   const select = async (index: number, id: string, reset = false) => {
+    setPreview(undefined)
     if (await action('model', { index, id, reset })) showList(false)
   }
-  function adjust(value: number, keepGoing = false) {
+  async function adjust(value: number, keepGoing = false) {
     const m = model()
     const selected = keepGoing ? 'persistent' : levels()[value]
     if (!m || !m.efforts.includes(selected)) return
-    setContinuous(keepGoing)
-    setLevel(value)
-    void action('model', { index: state.active, id: m.id, effort: selected })
+    const choice = { effort: selected }
+    setPreview(choice)
+    await action('model', { index: state.active, id: m.id, effort: selected })
+    // An earlier response can arrive while the user is already dragging again.
+    if (preview() === choice) setPreview(undefined)
   }
   const focusList = (el: HTMLDivElement) =>
     queueMicrotask(() => {
@@ -235,7 +298,7 @@ export function ModelPicker(props: { anchor: DOMRect }) {
               ref={(el) => queueMicrotask(() => el.focus({ preventScroll: true }))}
               onClick={() => showList(true)}
             >
-              <strong ref={labelEl}>{label()}</strong>
+              <strong data-effort={current()}>{label()}</strong>
               <span>
                 <span class="truncate">{model() && name(model()!)}</span>
                 <ChevronRight />
@@ -256,10 +319,13 @@ export function ModelPicker(props: { anchor: DOMRect }) {
               <div class="effort-control">
                 <div
                   class="rail"
+                  data-effort={current()}
                   style={{ '--progress': 'calc(12px + (100% - 24px) * ' + ratio() + ')' }}
                 >
                   <For each={levels()}>
-                    {(v, i) => <i classList={{ filled: i() <= level() }} />}
+                    {(_, i) => (
+                      <i classList={{ filled: i() <= level(), current: i() === level() }} />
+                    )}
                   </For>
                   <input
                     type="range"
@@ -270,9 +336,9 @@ export function ModelPicker(props: { anchor: DOMRect }) {
                     aria-label="Reasoning effort"
                     aria-valuetext={label()}
                     onInput={(e) => {
-                      setContinuous(false)
-                      setLevel(e.currentTarget.valueAsNumber)
+                      setPreview({ effort: levels()[e.currentTarget.valueAsNumber] })
                     }}
+                    onPointerCancel={() => setPreview(undefined)}
                     onChange={(e) => adjust(e.currentTarget.valueAsNumber)}
                   />
                   <span class="knob" aria-hidden="true" />

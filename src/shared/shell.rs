@@ -98,7 +98,9 @@ mod tests {
         room.set_auto_approve(true).unwrap();
         for model in AGENTS {
             room.active = model;
-            assert_eq!(request(&mut room, &root), Some(true));
+            let approved = model == Agent::ChatGpt;
+            assert_eq!(request(&mut room, &root), approved.then_some(true));
+            room.approval.take();
         }
         room.new_chat();
         assert!(!room.auto_approve_enabled());
@@ -198,7 +200,11 @@ impl Room {
             .and_then(|p| p.canonical_root().ok())
             .as_ref()
             == Some(&req.canonical)
-            && self.project_auto_approve(&req.canonical)
+            && match self.permission(&req.canonical, self.active) {
+                store::Permission::FullAccess => true,
+                store::Permission::ApproveForMe => self.approved_commands.contains(&req.command),
+                store::Permission::Ask => false,
+            }
         {
             let _ = req.decision.send(true);
         } else {

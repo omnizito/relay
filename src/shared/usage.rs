@@ -1,4 +1,52 @@
 use super::*;
+use std::{path::PathBuf, process::Child};
+
+pub(super) fn configure_tier_trace(
+    cmd: &mut Command,
+    home: &std::path::Path,
+    fast: bool,
+) -> Option<PathBuf> {
+    let trace = fast.then(|| home.join("trace"));
+    if let Some(root) = &trace {
+        cmd.env("CODEX_ROLLOUT_TRACE_ROOT", root)
+            .env(
+                "RUST_LOG",
+                "off,codex_api::sse::responses=trace,tungstenite::protocol=trace",
+            )
+            .stderr(Stdio::piped());
+    }
+    trace
+}
+
+type CompletionReader = thread::JoinHandle<Vec<(String, String)>>;
+
+pub(super) fn capture_completions(child: &mut Child) -> Option<CompletionReader> {
+    child.stderr.take().map(|stderr| {
+        thread::spawn(move || {
+            // Keep only matched event fields in memory. Never store or display stderr.
+            let mut seen = Vec::new();
+            let mut reader = BufReader::new(stderr);
+            let mut line = Vec::new();
+            while reader.read_until(b'\n', &mut line).unwrap_or(0) > 0 {
+                seen.extend(completion(&String::from_utf8_lossy(&line)));
+                line.clear();
+            }
+            seen
+        })
+    })
+}
+
+pub(super) fn finish_tier(
+    trace: Option<PathBuf>,
+    completions: Option<CompletionReader>,
+) -> Option<Tier> {
+    trace.map(|root| {
+        let seen = completions
+            .and_then(|worker| worker.join().ok())
+            .unwrap_or_default();
+        match_tier("priority", &traced_responses(&root), &seen)
+    })
+}
 
 // Only final CLI events are counted. Streaming deltas may repeat these counters.
 #[derive(serde::Serialize, serde::Deserialize, Debug)]

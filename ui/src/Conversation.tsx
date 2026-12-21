@@ -126,9 +126,9 @@ export function Transcript() {
   let pinned = true
   createEffect(
     on(
-      () => [state.thread, state.history.length, state.approval, busy()],
+      () => [state.thread, state.history.length, state.approval, state.review, state.partial, busy()],
       (_, prev) => {
-        if (pinned || !prev || prev[0] !== state.thread || state.history.at(-1)?.by === 'You')
+        if (pinned || !prev || prev[0] !== state.thread || (prev[1] !== state.history.length && state.history.at(-1)?.by === 'You'))
           requestAnimationFrame(() => (el.scrollTop = el.scrollHeight))
       },
     ),
@@ -142,13 +142,27 @@ export function Transcript() {
       <div class="column">
         <For each={state.history}>{(message) => <Turn message={message} />}</For>
         <Show when={busy()}>
-          <div class="working row">
-            <i class="pulse" />
-            {state.approval
-              ? 'Waiting for approval'
-              : state.running
-                ? 'Running PowerShell'
-                : provider()?.name + ' is working…'}
+          <Show when={state.partial}>
+            <article aria-label="Streaming reply">
+              <div class="author row"><Logo />{provider()?.name}</div>
+              <div class="plain">{state.partial}</div>
+            </article>
+          </Show>
+          <div class="working row" role="status">
+            <span class="activity-mark" classList={{ paused: !!(state.approval || state.review) }} aria-hidden="true">
+              <Logo />
+            </span>
+            {state.review
+              ? 'Waiting for file review'
+              : state.approval
+                ? 'Waiting for approval'
+                : state.running
+                  ? 'Running PowerShell'
+                  : state.toolRunning
+                    ? 'Running a tool'
+                    : state.partial
+                      ? 'Writing reply…'
+                      : provider()?.name + ' is working…'}
           </div>
         </Show>
       </div>
@@ -180,7 +194,7 @@ export function Shell() {
   )
   return (
     <>
-      <Show when={(state.terminal || state.running) && !state.approval}>
+      <Show when={(state.terminal || state.running) && !state.approval && !state.review}>
         <div class="shell">
           <button class="row wide" onClick={() => expand(!expanded())}>
             <Terminal />
@@ -211,7 +225,7 @@ export function Shell() {
               </Show>
               <p>
                 Commands run with your Windows permissions and can affect files outside this
-                project. Auto-approval applies to future chats in this project.
+                project. Full access applies to this agent in future chats in this project.
               </p>
               <div class="row wrap">
                 <button class="secondary" onClick={() => decide('decline')}>
@@ -219,10 +233,12 @@ export function Shell() {
                 </button>
                 <span class="space" />
                 <button class="secondary" onClick={() => decide('always')}>
-                  Run &amp; auto-approve project
+                  Run &amp; grant full access
                 </button>
                 <button class="primary" onClick={() => decide('once')}>
-                  Run once
+                  {provider()?.permission === 'approve_for_me'
+                    ? 'Approve for this reply'
+                    : 'Run once'}
                 </button>
               </div>
             </section>

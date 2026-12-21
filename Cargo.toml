@@ -1,6 +1,6 @@
 [package]
 name = "relay"
-version = "0.9.9"
+version = "0.10.0"
 edition = "2024"
 description = "A Rust desktop app for chat"
 autobins = false
@@ -19,6 +19,8 @@ dirs = "6"
 tempfile = "3"
 open = "5"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_JobObjects", "Win32_System_Threading"] }
+portable-pty = "=0.8.1"
+vt100 = "0.16"
 
 [build-dependencies]
 tauri-build = "2"

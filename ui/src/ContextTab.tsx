@@ -13,7 +13,7 @@ import {
   ArrowUpRight,
   Zap,
 } from 'lucide-solid'
-import { action, busy, flush, state, tierName, type ContextData, type Measurement } from './relay'
+import { action, busy, flush, model, provider, state, tierName, type ContextData, type Measurement } from './relay'
 const exact = (n: number) => n.toLocaleString('en')
 const pct = (v: number) => (v > 0 && v < 0.01 ? '<0.01%' : Number(v.toFixed(2)) + '%')
 type Group = {
@@ -341,10 +341,27 @@ export function ContextTab(props: { project: () => void }) {
   createEffect(
     on(
       () => [state.thread, state.project?.root, state.history.length],
-      () => {
-        pick(undefined)
-        void refresh()
-      },
+      () => pick(undefined),
+    ),
+  )
+  createEffect(
+    on(
+      () => [
+        state.thread,
+        state.project?.root,
+        state.history.length,
+        state.autoCompact,
+        state.autoCompactTokens,
+        state.draft,
+        state.active,
+        model()?.id,
+        model()?.context_window,
+        provider()?.effort,
+        state.modelContextWindow,
+        state.modelWindowChecking,
+        state.measurements.length,
+      ],
+      () => void refresh(),
     ),
   )
   return (
@@ -382,6 +399,19 @@ export function ContextTab(props: { project: () => void }) {
       <div class="ctx-track">
         <div style={{ width: Math.min(100, usage()) + '%', background: '#949ed4' }} />
       </div>
+      <Show when={state.autoCompact && data()?.compaction}>
+        {(budget) => (
+          <p class="ctx-note">
+            Auto-compact · {exact(budget().chosenTokens)} chosen ·{' '}
+            {exact(budget().effectiveTokens)} effective (estimated history tokens).
+            {budget().modelWindow === null
+              ? state.modelWindowChecking
+                ? ' Detecting model window…'
+                : ' Model window unavailable.'
+              : ' Model window ' + exact(budget().modelWindow!) + ' tokens.'}
+          </p>
+        )}
+      </Show>
       <Show
         when={raw()}
         fallback={

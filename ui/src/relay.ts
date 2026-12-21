@@ -9,14 +9,26 @@ export type Chat = {
   project: string | null
 }
 export type Model = { id: string; name: string; efforts: string[]; context_window: number | null }
+export type Permission = 'ask' | 'approve_for_me' | 'full_access'
 type Provider = {
   name: string
+  company: string
+  permission: Permission | null
+  profileConnections?: boolean
+  liveReplies?: boolean | null
   auth: string
   loading: boolean
   models: Model[]
   selected: number
   effort: string
-  limits: { window: string; remaining: number; reset: number | null }[]
+  limits: {
+    group?: string
+    window: string
+    remaining: number
+    reset: number | null
+    reset_label?: string
+  }[]
+  quota_note?: 'setup' | 'unavailable' | null
   pending: boolean
 }
 // Present only on replies sent with Fast on. Read from server completions matched by response ID.
@@ -49,8 +61,13 @@ export const speedText: Record<Speed, { label: string; detail: string }> = {
     detail: 'Fast requested · the delivered tier could not be confirmed from the server.',
   },
 }
+export type EditReview = { id: number; folder: string; files: string[]; command: boolean }
 type State = {
   fast: boolean
+  autoCompact: boolean
+  autoCompactTokens: number | null
+  modelContextWindow: number | null
+  modelWindowChecking: boolean
   measurements: Measurement[]
   thread: number
   chats: Chat[]
@@ -61,9 +78,14 @@ type State = {
   active: number
   ready: boolean
   project: { root: string; folder: string } | null
+  mcpServers: { provider: number; name: string; url: string }[]
   notes: string[]
   auto: boolean
   approval: { command: string; folder: string; changed: string[] } | null
+  review: EditReview | null
+  appliedEdits: { index: number; path: string }[]
+  partial: string
+  toolRunning: boolean
   running: string | null
   terminal: string
   error: string | null
@@ -78,9 +100,18 @@ export type ContextData = {
   history: { author: string; text: string }[]
   files: string[]
   notes: [string, string][]
+  compaction: {
+    chosenTokens: number
+    effectiveTokens: number
+    modelWindow: number | null
+  } | null
 }
 export const [state, setState] = createStore<State>({
   fast: false,
+  autoCompact: false,
+  autoCompactTokens: null,
+  modelContextWindow: null,
+  modelWindowChecking: false,
   measurements: [],
   thread: -1,
   chats: [],
@@ -91,9 +122,14 @@ export const [state, setState] = createStore<State>({
   active: 0,
   ready: false,
   project: null,
+  mcpServers: [],
   notes: [],
   auto: false,
   approval: null,
+  review: null,
+  appliedEdits: [],
+  partial: '',
+  toolRunning: false,
   running: null,
   terminal: '',
   error: null,
@@ -111,7 +147,7 @@ export const name = (m: Model) =>
     .replace(/^(GPT-[0-9.]+)-/i, '$1 ')
     .replace(/\s+(?:\(?(?:low|medium|high|xhigh|max|extra high)\)?)$/i, '')
 export const effort = (s: string) =>
-  s === 'xhigh' ? 'Extra high' : s ? s[0].toUpperCase() + s.slice(1) : 'Default'
+  s === 'xhigh' ? 'Extra High' : s ? s[0].toUpperCase() + s.slice(1) : 'Default'
 export const folder = () => state.project?.root.split(/[\\/]/).pop()
 export const shortTime = (ms: number) => {
   if (!ms) return ''
@@ -139,7 +175,7 @@ export function action<T = State>(
         action,
         data: { ...data, ...(thread >= 0 ? { thread } : {}) },
       })
-      if (action === 'read' || action === 'context') return response
+      if (action === 'read' || action === 'context' || action === 'edit_diff') return response
       const next = response as State
       batch(() => {
         if (next.thread !== state.thread || (action === 'send' && draft() === data.text))

@@ -103,7 +103,14 @@ fn text_file(path: &Path) -> Result<String> {
     ensure!(!s.contains('\0'), "Binary file excluded");
     Ok(s)
 }
-fn apply(root: &Path, seen: &BTreeMap<String, String>, edits: &[Value]) -> Result<Vec<String>> {
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(in crate::shared) struct Change {
+    pub(in crate::shared) path: String,
+    pub(in crate::shared) before: Option<String>,
+    pub(in crate::shared) after: String,
+}
+
+fn prepare(root: &Path, seen: &BTreeMap<String, String>, edits: &[Value]) -> Result<Vec<Change>> {
     ensure!(edits.len() <= 24, "Too many edits in a turn");
     let mut changes = BTreeMap::<String, String>::new();
     for edit in edits {
@@ -136,43 +143,97 @@ fn apply(root: &Path, seen: &BTreeMap<String, String>, edits: &[Value]) -> Resul
             *s = s.replacen(find, replace, 1);
         }
     }
-    for (name, data) in &changes {
-        ensure!(
-            data.len() <= 128 * 1024 && !data.contains('\0'),
-            "Invalid text size"
-        );
-        let p = resolve(root, name)?;
-        if let Some(old) = seen.get(name) {
-            ensure!(text_file(&p)? == *old, "{name} changed on disk");
-        } else {
-            ensure!(!p.try_exists()?, "{name} already exists");
-        }
+    let mut names = std::collections::BTreeSet::new();
+    changes
+        .into_iter()
+        .filter_map(|(path, after)| {
+            let before = seen.get(&path).cloned();
+            (before.as_ref() != Some(&after)).then_some(Change {
+                path,
+                before,
+                after,
+            })
+        })
+        .map(|change| {
+            ensure!(
+                change.after.len() <= 128 * 1024 && !change.after.contains('\0'),
+                "Invalid text size"
+            );
+            ensure!(
+                names.insert(change.path.to_lowercase()),
+                "Duplicate file path"
+            );
+            check(root, &change.path, change.before.as_deref())?;
+            Ok(change)
+        })
+        .collect()
+}
+
+fn check(root: &Path, path: &str, expected: Option<&str>) -> Result<PathBuf> {
+    let file = resolve(root, path)?;
+    let matches = match expected {
+        Some(expected) => text_file(&file).is_ok_and(|text| text == expected),
+        None => !file.try_exists()?,
+    };
+    ensure!(matches, "{path} changed on disk");
+    Ok(file)
+}
+
+pub(super) fn undo(root: &Path, change: &Change) -> Result<()> {
+    let file = check(root, &change.path, Some(&change.after))?;
+    if let Some(before) = &change.before {
+        crate::write_atomic(&file, before.as_bytes())?;
+    } else {
+        fs::remove_file(file)?;
     }
-    let mut written = vec![];
-    for (name, data) in changes {
-        let p = resolve(root, &name)?;
-        let parent = p.parent().unwrap();
-        fs::create_dir_all(parent)?;
-        resolve(root, &name)?;
-        if let Some(old) = seen.get(&name) {
-            if *old == data {
-                continue;
+    Ok(())
+}
+
+fn apply(root: &Path, changes: &[Change], mut record: impl FnMut(&Change)) -> Result<()> {
+    for change in changes {
+        check(root, &change.path, change.before.as_deref())?;
+    }
+    let mut written = Vec::new();
+    for change in changes {
+        let write = || -> Result<()> {
+            let target = resolve(root, &change.path)?;
+            let parent = target.parent().context("Missing edit directory")?;
+            fs::create_dir_all(parent)?;
+            let target = check(root, &change.path, change.before.as_deref())?;
+            if change.before.is_some() {
+                crate::write_atomic(&target, change.after.as_bytes())?;
+            } else {
+                let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+                temp.write_all(change.after.as_bytes())?;
+                temp.as_file_mut().sync_all()?;
+                temp.persist_noclobber(&target)?;
             }
-            ensure!(text_file(&p)? == *old, "{name} changed on disk");
-            crate::write_atomic(&p, data.as_bytes())?;
-        } else {
-            let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-            tmp.write_all(data.as_bytes())?;
-            tmp.persist_noclobber(&p)?;
+            Ok(())
+        };
+        if let Err(error) = write() {
+            let mut remaining = Vec::new();
+            for previous in written.into_iter().rev() {
+                if undo(root, previous).is_err() {
+                    record(previous);
+                    remaining.push(previous.path.as_str());
+                }
+            }
+            if remaining.is_empty() {
+                return Err(error);
+            }
+            bail!("{error}. Could not roll back: {}", remaining.join(", "));
         }
-        written.push(name);
+        written.push(change);
     }
-    Ok(written)
+    for change in written {
+        record(change);
+    }
+    Ok(())
 }
 
 pub(super) const TOOLS: &str = r#"To read files output ONLY RELAY_READ followed by a JSON array of paths, e.g. RELAY_READ ["example.txt"]. Batch reads. Read existing files before editing.
 To make requested edits include one line beginning RELAY_EDIT followed by a single JSON array of edits. Each edit has path and content (full text for new or existing files), or path, find and replace (one exact unique substring). Escape newlines in JSON.
-To execute commands or run tests, output RELAY_RUN followed by one JSON string on its own line, e.g. RELAY_RUN "cargo test". Each runs in a fresh Windows PowerShell in the project root after user approval. No interactive input. Request only relevant, safe commands. Never access secrets or bypass a refusal. When making changes and testing, put RELAY_EDIT before RELAY_RUN in the SAME response. Edits are applied before approval. After commands, re-read files before further edits. Diagnose failures and retest as appropriate. Report only checks supported by actual results and note any later untested edits.
+To execute commands or run tests, output RELAY_RUN followed by one JSON string on its own line, e.g. RELAY_RUN "cargo test". Each runs in a fresh Windows PowerShell in the project root under the selected command permissions. No interactive input. Request only relevant, safe commands. Never access secrets or bypass a refusal. When making changes and testing, put RELAY_EDIT before RELAY_RUN in the SAME response. Relay reviews the proposed edits before writing them or running the accompanying command. After commands, re-read files before further edits. Diagnose failures and retest as appropriate. Report only checks supported by actual results and note any later untested edits.
 No markdown fences. For intermediate tool requests omit the final answer and RELAY_NOTE. Give the final answer and note when done."#;
 
 pub(super) fn render_input(
@@ -204,9 +265,11 @@ Remaining tool rounds: {}. If zero, finish now. Commands declined this turn: {}.
 
 pub(super) fn turn(
     root: &Path,
-    prompt: &str,
+    prompt: impl Fn(usize) -> String,
     mut run: impl FnMut(&Path, &str, &[String]) -> Result<(String, String)>,
     mut invoke: impl FnMut(&str) -> Result<(String, Vec<Limit>)>,
+    mut review: impl FnMut(&Path, &[Change], bool) -> Result<bool>,
+    mut record: impl FnMut(&Path, &Change),
 ) -> Result<(String, Vec<Limit>, Vec<String>)> {
     normal(root)?;
     let original = root.canonicalize()?;
@@ -219,8 +282,8 @@ pub(super) fn turn(
         ensure!(root.canonicalize()? == original, "Project path changed");
         let mut files = vec![];
         inventory(root, root, &mut files, 0)?;
-        let input = render_input(
-            prompt,
+        let mut input = render_input(
+            "",
             &files,
             &seen,
             &changed,
@@ -228,6 +291,7 @@ pub(super) fn turn(
             MAX_ROUNDS - 1 - round,
             declined,
         );
+        input.push_str(&prompt(input.len()));
         let (answer, limits) = invoke(&input)?;
         normal(root)?;
         ensure!(root.canonicalize()? == original, "Project path changed");
@@ -263,10 +327,27 @@ pub(super) fn turn(
                 lines.push(line);
             }
         }
-        for name in apply(root, &seen, &edits)? {
-            if !changed.contains(&name) {
-                changed.push(name);
+        let edits = prepare(root, &seen, &edits)?;
+        if !edits.is_empty() {
+            if !review(&original, &edits, command.is_some())? {
+                let message = if command.is_some() {
+                    "Changes rejected. The accompanying PowerShell command was skipped."
+                } else {
+                    "Changes rejected."
+                };
+                return Ok((message.into(), limits, changed));
             }
+            normal(root)?;
+            ensure!(
+                root.canonicalize()? == original,
+                "Project path changed during review"
+            );
+            apply(root, &edits, |change| {
+                record(&original, change);
+                if !changed.contains(&change.path) {
+                    changed.push(change.path.clone());
+                }
+            })?;
         }
         if let Some(command) = command {
             let (status, output) = run(root, &command, &changed)?;

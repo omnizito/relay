@@ -44,6 +44,8 @@ try {
         Copy-Item -LiteralPath $binary.FullName -Destination $exe -Force
     }
     Copy-Item -LiteralPath 'README.txt' -Destination $readme -Force
+    $diffLicense = Get-Content -LiteralPath 'ui/node_modules/diff/LICENSE' -Raw
+    Add-Content -LiteralPath $readme -Encoding utf8 -Value "`r`nThird-party notice (jsdiff)`r`n`r`n$diffLicense"
     Copy-Item -LiteralPath 'LICENSE' -Destination $license -Force
     Compress-Archive -LiteralPath $exe,$readme,$license -DestinationPath $zip -Force
 

@@ -11,6 +11,8 @@ use windows_sys::Win32::{
     },
 };
 
+const DEFAULT_AUTO_COMPACT_TOKENS: u32 = 475_000;
+
 // No machine-wide flag. Windows protects the transcript and draft for this user.
 fn protect(input: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     let source = CRYPT_INTEGER_BLOB {
@@ -55,12 +57,18 @@ fn protect(input: &[u8], encrypt: bool) -> Result<Vec<u8>> {
 pub(super) struct Chat {
     #[serde(default)]
     pub(super) fast: bool,
+    #[serde(default)]
+    pub(super) auto_compact: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) auto_compact_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) measurements: Vec<usage::Measurement>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     terminal_output: String,
     #[serde(default)]
     pub(super) project: Option<project::Project>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) applied_edits: Vec<project::AppliedEdit>,
     #[serde(default)]
     pub(super) selection: Option<Selection>,
     id: String,
@@ -75,13 +83,26 @@ pub(super) struct Chat {
     pub(super) draft: String,
 }
 impl Chat {
+    pub(super) fn new() -> Self {
+        Self {
+            auto_compact: true,
+            auto_compact_tokens: Some(DEFAULT_AUTO_COMPACT_TOKENS),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn activity(&self) -> u64 {
         self.last_active.unwrap_or(self.updated)
     }
     pub(super) fn empty(&self) -> bool {
+        let default_compaction = matches!(
+            (self.auto_compact, self.auto_compact_tokens),
+            (true, Some(DEFAULT_AUTO_COMPACT_TOKENS)) | (false, None)
+        );
         self.history.is_empty()
             && self.draft.is_empty()
             && self.selection.is_none()
+            && default_compaction
             && self.project.is_none()
             && self.terminal_output.is_empty()
     }
@@ -183,16 +204,92 @@ impl Archive {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Permission {
+    #[default]
+    Ask,
+    ApproveForMe,
+    FullAccess,
+}
+
 impl Room {
+    pub(super) fn provider_connections(&self, root: &Path) -> Result<Vec<Agent>> {
+        let file = self
+            .approval_record(root, None)?
+            .with_extension("connections.bin");
+        let bytes = match fs::read(file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(error) => return Err(error.into()),
+        };
+        let (saved, providers): (PathBuf, Vec<Agent>) =
+            serde_json::from_slice(&protect(&bytes, false)?)?;
+        ensure!(saved == root, "Project changed");
+        Ok(providers)
+    }
+
+    pub(super) fn set_provider_connections(
+        &self,
+        root: &Path,
+        agent: Agent,
+        enabled: bool,
+    ) -> Result<()> {
+        let file = self
+            .approval_record(root, None)?
+            .with_extension("connections.bin");
+        let mut providers = self.provider_connections(root)?;
+        providers.retain(|provider| *provider != agent);
+        if enabled {
+            providers.push(agent);
+        }
+        fs::create_dir_all(file.parent().context("Missing settings directory")?)?;
+        crate::write_atomic(
+            &file,
+            &protect(&serde_json::to_vec(&(root, providers))?, true)?,
+        )
+    }
+
+    fn mcp_record(&self, root: &Path) -> Result<PathBuf> {
+        Ok(self.approval_record(root, None)?.with_extension("mcp.bin"))
+    }
+
+    pub(super) fn mcp_servers(&self, root: &Path) -> Result<Vec<mcp::Server>> {
+        let file = self.mcp_record(root)?;
+        let bytes = match fs::read(file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(error) => return Err(error.into()),
+        };
+        let (saved, servers): (PathBuf, Vec<mcp::Server>) =
+            serde_json::from_slice(&protect(&bytes, false)?)?;
+        ensure!(saved == root, "Project changed");
+        Ok(servers)
+    }
+
+    pub(super) fn save_mcp_servers(&self, root: &Path, servers: &[mcp::Server]) -> Result<()> {
+        let file = self.mcp_record(root)?;
+        fs::create_dir_all(file.parent().context("Missing settings directory")?)?;
+        crate::write_atomic(
+            &file,
+            &protect(&serde_json::to_vec(&(root, servers))?, true)?,
+        )
+    }
+
     pub(super) fn set_auto_approve(&self, enabled: bool) -> Result<()> {
-        self.save_project_auto_approve(
+        self.save_permission(
             &self
                 .current
                 .project
                 .as_ref()
                 .context("No linked project")?
                 .canonical_root()?,
-            enabled,
+            self.active,
+            if enabled {
+                Permission::FullAccess
+            } else {
+                Permission::Ask
+            },
         )
     }
     pub(super) fn auto_approve_enabled(&self) -> bool {
@@ -200,9 +297,9 @@ impl Room {
             .project
             .as_ref()
             .and_then(|p| p.canonical_root().ok())
-            .is_some_and(|p| self.project_auto_approve(&p))
+            .is_some_and(|p| self.permission(&p, self.active) == Permission::FullAccess)
     }
-    fn approval_record(&self, root: &Path) -> Result<PathBuf> {
+    fn approval_record(&self, root: &Path, agent: Option<Agent>) -> Result<PathBuf> {
         let dir = self
             .archive
             .dir
@@ -215,28 +312,43 @@ impl Room {
             .fold(14695981039346656037u64, |hash, byte| {
                 (hash ^ u64::from(byte)).wrapping_mul(1099511628211)
             });
-        Ok(dir.join(format!("project-approval-{key:016x}.bin")))
+        let suffix = agent.map(|a| format!("-{}", a.exe())).unwrap_or_default();
+        Ok(dir.join(format!("project-approval-{key:016x}{suffix}.bin")))
     }
 
-    pub(super) fn project_auto_approve(&self, root: &Path) -> bool {
-        let read = || -> Result<PathBuf> {
-            let file = self.approval_record(root)?;
-            Ok(serde_json::from_slice(&protect(&fs::read(file)?, false)?)?)
+    pub(super) fn permission(&self, root: &Path, agent: Agent) -> Permission {
+        let read = || -> Result<Permission> {
+            let file = self.approval_record(root, Some(agent))?;
+            let bytes = match fs::read(file) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let legacy = fs::read(self.approval_record(root, None)?)?;
+                    let saved: PathBuf = serde_json::from_slice(&protect(&legacy, false)?)?;
+                    return Ok(if saved == root {
+                        Permission::FullAccess
+                    } else {
+                        Permission::Ask
+                    });
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let (saved, mode): (PathBuf, Permission) =
+                serde_json::from_slice(&protect(&bytes, false)?)?;
+            ensure!(saved == root, "Project changed");
+            Ok(mode)
         };
-        read().is_ok_and(|saved| saved == root)
+        read().unwrap_or_default()
     }
 
-    pub(super) fn save_project_auto_approve(&self, root: &Path, enabled: bool) -> Result<()> {
-        let file = self.approval_record(root)?;
-        if enabled {
-            fs::create_dir_all(file.parent().context("Missing settings directory")?)?;
-            crate::write_atomic(&file, &protect(&serde_json::to_vec(root)?, true)?)
-        } else {
-            match fs::remove_file(file) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                result => Ok(result?),
-            }
-        }
+    pub(super) fn save_permission(
+        &self,
+        root: &Path,
+        agent: Agent,
+        mode: Permission,
+    ) -> Result<()> {
+        let file = self.approval_record(root, Some(agent))?;
+        fs::create_dir_all(file.parent().context("Missing settings directory")?)?;
+        crate::write_atomic(&file, &protect(&serde_json::to_vec(&(root, mode))?, true)?)
     }
     pub(super) fn save_default(&mut self) {
         let Some(choice) = self.current.selection.clone() else {
@@ -323,17 +435,19 @@ impl Room {
         self.poll();
         self.archive.flush(&mut self.current);
     }
-    pub(super) fn new_chat(&mut self) {
+    pub(super) fn new_chat(&mut self) -> bool {
         self.sync_terminal_output();
         if !self.archive.flush(&mut self.current) {
-            return;
+            return false;
         }
-        if !self.current.empty() {
-            self.threads.insert(0, std::mem::take(&mut self.current));
+        let previous = std::mem::replace(&mut self.current, Chat::new());
+        if !previous.empty() {
+            self.threads.insert(0, previous);
         }
         self.restore_model();
         self.terminal_log = Default::default();
         self.thread_id += 1;
+        true
     }
     pub(super) fn restore(&mut self, i: usize) {
         self.sync_terminal_output();
@@ -376,6 +490,8 @@ impl Room {
                     chat.selection.take(),
                     chat.project.take(),
                     std::mem::take(&mut chat.terminal_output),
+                    std::mem::take(&mut chat.auto_compact),
+                    chat.auto_compact_tokens.take(),
                 ))
             }
         }
@@ -387,12 +503,16 @@ impl Room {
             && let Err(e) = chat.save(dir)
         {
             (chat.name, chat.pinned, chat.last_active) = old;
-            if let Some((history, draft, selection, project, terminal_output)) = previous {
+            if let Some((history, draft, selection, project, terminal_output, enabled, tokens)) =
+                previous
+            {
                 chat.terminal_output = terminal_output;
                 chat.project = project;
                 chat.history = history;
                 chat.draft = draft;
                 chat.selection = selection;
+                chat.auto_compact = enabled;
+                chat.auto_compact_tokens = tokens;
             }
             self.archive.error = Some(format!("Chat change failed. {e}"));
             return;
@@ -408,6 +528,8 @@ impl Room {
         let selection = self.current.selection.take();
         let old = std::mem::take(&mut self.current.history);
         let draft = std::mem::take(&mut self.current.draft);
+        let enabled = std::mem::take(&mut self.current.auto_compact);
+        let tokens = self.current.auto_compact_tokens.take();
         self.archive.changed(false);
         if !self.archive.flush(&mut self.current) {
             self.current.terminal_output = terminal_output;
@@ -415,9 +537,11 @@ impl Room {
             self.current.selection = selection;
             self.current.project = project;
             self.current.draft = draft;
+            self.current.auto_compact = enabled;
+            self.current.auto_compact_tokens = tokens;
             return;
         }
-        self.current = Chat::default();
+        self.current = Chat::new();
         self.restore_model();
         self.terminal_log = Default::default();
         self.thread_id += 1;
@@ -427,6 +551,55 @@ impl Room {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_chat_compaction_defaults_do_not_create_empty_chats_or_change_saved_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Room::from_dir(dir.path().to_owned());
+        let mut room = open();
+        assert!(room.current.auto_compact);
+        assert_eq!(
+            room.current.auto_compact_tokens,
+            Some(DEFAULT_AUTO_COMPACT_TOKENS)
+        );
+        room.new_chat();
+        assert!(room.threads.is_empty());
+
+        room.current.auto_compact = false;
+        room.current.auto_compact_tokens = Some(12_000);
+        room.archive.changed(false);
+        room.new_chat();
+        assert!(room.current.auto_compact);
+        assert_eq!(
+            room.current.auto_compact_tokens,
+            Some(DEFAULT_AUTO_COMPACT_TOKENS)
+        );
+        room.restore(0);
+        assert!(!room.current.auto_compact);
+        assert_eq!(room.current.auto_compact_tokens, Some(12_000));
+        room.new_chat();
+        room.apply_chat_action(1, ChatAction::Delete);
+        assert!(open().threads.is_empty());
+        assert!(open().current.empty());
+
+        room.current.auto_compact_tokens = Some(900);
+        room.archive.changed(false);
+        room.autosave();
+        room.clear_current();
+        assert!(open().current.empty());
+        assert_eq!(
+            room.current.auto_compact_tokens,
+            Some(DEFAULT_AUTO_COMPACT_TOKENS)
+        );
+
+        let legacy = serde_json::from_value::<Chat>(json!({
+            "id": "legacy", "updated": 1, "history": [], "draft": "Saved legacy draft"
+        }))
+        .unwrap();
+        assert!(!legacy.auto_compact);
+        assert_eq!(legacy.auto_compact_tokens, None);
+    }
+
     #[test]
     fn terminal_output_survives_switch_restart_and_delete() {
         let dir = tempfile::tempdir().unwrap();
@@ -545,7 +718,7 @@ mod tests {
         );
         load(&mut room, Agent::Gemini, &["neon"]);
         assert!(!room.selection_ready());
-        room.send();
+        room.send().unwrap();
         assert_eq!(room.current.draft, "original");
         load(&mut room, Agent::Gemini, &["neon", "carbon"]);
         assert!(room.selection_ready());

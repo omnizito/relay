@@ -3,6 +3,8 @@ import { render } from 'solid-js/web'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
   ArrowUp,
+  ChevronDown,
+  ChevronRight,
   Zap,
   Ellipsis,
   FolderOpen,
@@ -15,6 +17,7 @@ import {
   PinOff,
   Plus,
   Search,
+  Shield,
   Square,
   SquarePen,
   Trash2,
@@ -45,18 +48,26 @@ import {
   type Chat,
 } from './relay'
 import { Transcript, Logo, Shell } from './Conversation'
+import { FileChanges } from './FileChanges'
 import { ContextTab } from './ContextTab'
 import { ModelPicker, Usage } from './Models'
 import { Project } from './Project'
+import { Permissions } from './Permissions'
+import { Integrations } from './Integrations'
+import { Connections } from './Connections'
 import './style.css'
 import './context.css'
 
 const win = getCurrentWindow()
-type Dialog = { kind: 'rename' | 'delete'; chat: Chat } | { kind: 'project' | 'exit' }
+type Dialog =
+  | { kind: 'rename' | 'delete'; chat: Chat }
+  | { kind: 'project' | 'permissions' | 'mcp' | 'connections' | 'exit' }
 function App() {
   const [sidebar, showSidebar] = createSignal(true)
   const [context, showContext] = createSignal(false)
   const [picker, showPicker] = createSignal(false)
+  const [slashOpen, showSlash] = createSignal(false)
+  const [slashIndex, selectSlash] = createSignal(0)
   const [query, search] = createSignal('')
   const [menu, showMenu] = createSignal<{ x: number; y: number; chat: Chat }>()
   const [dialog, open] = createSignal<Dialog>()
@@ -69,13 +80,86 @@ function App() {
   const chats = createMemo(() =>
     [...state.chats].sort((a, b) => Number(b.pinned) - Number(a.pinned)),
   )
+  const groups = createMemo(() => {
+    const byFolder = new Map<string, Chat[]>()
+    for (const chat of chats()) {
+      if (!chat.project) continue
+      const root = chat.project
+      if (!byFolder.has(root)) byFolder.set(root, [])
+      byFolder.get(root)!.push(chat)
+    }
+    return byFolder
+  })
+  const [projectsOpen, setProjectsOpen] = createSignal(true)
+  async function projectSession(index?: number) {
+    if (disabled()) return
+    const thread = state.thread
+    const next = await change(index === undefined ? 'open_project' : 'project_session', index)
+    if (!next || next.thread === thread) return
+    search('')
+    setProjectsOpen(true)
+    showContext(false)
+    focus()
+  }
   const empty = () => !state.history.length && !state.terminal
   let trigger!: HTMLButtonElement
   let editor!: HTMLTextAreaElement, filter!: HTMLInputElement
   const focus = () => requestAnimationFrame(() => editor?.focus())
+  const autoCompactCommand = {
+    name: '/autocompact',
+    description: 'Toggle or set the token threshold, e.g. /autocompact 400k',
+    run: (text: string) => action('auto_compact', { enabled: !state.autoCompact, text }),
+  }
+  const commands = [
+    { name: '/new', description: 'Start a new chat', run: () => navigate() },
+    {
+      name: '/model',
+      description: 'Choose a model and reasoning effort',
+      run: () => showPicker(true),
+    },
+    { name: '/project', description: 'Manage the current chat’s project', run: project },
+    { name: '/permissions', description: 'Manage agent command approvals', run: permissions },
+    { name: '/mcp', description: 'Connect MCP servers to this project', run: integrations },
+    { name: '/plugins', description: 'Install and manage provider plugins', run: connections },
+    { name: '/apps', description: 'Connect provider apps', run: connections },
+    {
+      name: '/context',
+      description: 'Inspect the context sent to the model',
+      run: () => showContext(true),
+    },
+    autoCompactCommand,
+    { name: '/search', description: 'Search saved chats', run: find },
+    { name: '/sidebar', description: 'Toggle the sidebar', run: toggle },
+  ]
+  const matches = createMemo(() =>
+    slashOpen() && !disabled() && /^\/[a-z]*$/i.test(draft())
+      ? commands.filter((command) => command.name.startsWith(draft().toLowerCase()))
+      : [],
+  )
+  const selectedCommand = () =>
+    matches()[slashIndex()] ??
+    (!disabled() && /^\/autocompact(?:\s|$)/i.test(draft().trim())
+      ? autoCompactCommand
+      : undefined)
+  function runCommand(command: (typeof commands)[number]) {
+    if (disabled()) return
+    const argument = draft().trim().slice(command.name.length).trim()
+    reset()
+    input('')
+    void command.run(argument)
+  }
+  function submit() {
+    const command = selectedCommand()
+    if (command) runCommand(command)
+    else {
+      reset()
+      send()
+    }
+  }
   function reset() {
     showMenu(undefined)
     showPicker(false)
+    showSlash(false)
   }
   function dismiss() {
     if (dirty() && !discard()) {
@@ -130,6 +214,18 @@ function App() {
     reset()
     open({ kind: 'project' })
   }
+  function permissions() {
+    reset()
+    open({ kind: 'permissions' })
+  }
+  function integrations() {
+    reset()
+    open({ kind: 'mcp' })
+  }
+  function connections() {
+    reset()
+    open({ kind: 'connections' })
+  }
   function toggle() {
     showSidebar((s) => !s)
   }
@@ -142,6 +238,37 @@ function App() {
       y: Math.min(y, innerHeight - 134),
     })
   }
+  const chatRow = (chat: Chat) => (
+    <div
+      class="chat row"
+      classList={{ chosen: chat.index === 0 }}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        options(chat, e.clientX, e.clientY)
+      }}
+    >
+      <button
+        disabled={disabled()}
+        class="space"
+        title={chat.project ? chat.title + ' · ' + chat.project : chat.title}
+        onClick={() => navigate(chat.index)}
+      >
+        <Show when={chat.pinned}>
+          <Pin />
+        </Show>
+        <span class="truncate">{chat.title}</span>
+      </button>
+      <small>{shortTime(chat.time)}</small>
+      <button
+        disabled={disabled()}
+        class="more"
+        title="Chat options"
+        onClick={(e) => options(chat, e.clientX, e.clientY)}
+      >
+        <Ellipsis />
+      </button>
+    </div>
+  )
   function key(e: KeyboardEvent) {
     if (e.key === 'Escape') {
       if (picker()) {
@@ -203,7 +330,8 @@ function App() {
     <div
       class="app"
       onPointerDown={(e) => {
-        if (!(e.target as Element).closest('.pop,.model-button')) reset()
+        if (!(e.target as Element).closest('.pop,.model-button,.slash-commands,.compose .send'))
+          reset()
       }}
       onContextMenu={(e) => {
         if (!(e.target as Element).closest('textarea,input,.markdown,pre,.plain'))
@@ -243,44 +371,70 @@ function App() {
             </label>
           </div>
           <div class="history scroll">
+            <Show when={!query()}>
+              <div class="row projects-heading">
+                <button
+                  aria-expanded={projectsOpen()}
+                  onClick={() => setProjectsOpen(!projectsOpen())}
+                >
+                  Projects {projectsOpen() ? <ChevronDown /> : <ChevronRight />}
+                </button>
+                <span class="space" />
+                <button
+                  title="Open project folder"
+                  disabled={disabled()}
+                  onClick={() => projectSession()}
+                >
+                  <Plus />
+                </button>
+              </div>
+              <Show when={projectsOpen()}>
+                <For each={[...groups().keys()]}>
+                  {(root) => {
+                    const [expanded, setExpanded] = createSignal(true)
+                    const label = root.split(/[\\/]/).pop() || root
+                    return (
+                      <div class="project-group">
+                        <div class="row folder-heading">
+                          <button
+                            class="space"
+                            title={root}
+                            aria-expanded={expanded()}
+                            onClick={() => setExpanded(!expanded())}
+                          >
+                            <FolderOpen />
+                            <span class="truncate">{label}</span>
+                          </button>
+                          <button
+                            title={'New session in ' + root}
+                            disabled={disabled()}
+                            onClick={() => {
+                              setExpanded(true)
+                              void projectSession(groups().get(root)![0].index)
+                            }}
+                          >
+                            <Plus />
+                          </button>
+                        </div>
+                        <Show when={expanded()}>
+                          <div class="sessions">
+                            <For each={groups().get(root)}>{chatRow}</For>
+                          </div>
+                        </Show>
+                      </div>
+                    )
+                  }}
+                </For>
+              </Show>
+            </Show>
             <div class="caption">{query() ? 'Results' : 'Chats'}</div>
             <For
-              each={chats()}
+              each={query() ? chats() : chats().filter((chat) => !chat.project)}
               fallback={
                 <div class="empty-list">{query() ? 'No matching chats' : 'No saved chats yet'}</div>
               }
             >
-              {(chat) => (
-                <div
-                  class="chat row"
-                  classList={{ chosen: chat.index === 0 }}
-                  onContextMenu={(e) => {
-                    e.preventDefault()
-                    options(chat, e.clientX, e.clientY)
-                  }}
-                >
-                  <button
-                    disabled={disabled()}
-                    class="space"
-                    title={chat.project ? chat.title + ' · ' + chat.project : chat.title}
-                    onClick={() => navigate(chat.index)}
-                  >
-                    <Show when={chat.pinned}>
-                      <Pin />
-                    </Show>
-                    <span class="truncate">{chat.title}</span>
-                  </button>
-                  <small>{shortTime(chat.time)}</small>
-                  <button
-                    disabled={disabled()}
-                    class="more"
-                    title="Chat options"
-                    onClick={(e) => options(chat, e.clientX, e.clientY)}
-                  >
-                    <Ellipsis />
-                  </button>
-                </div>
-              )}
+              {chatRow}
             </For>
           </div>
           <Usage />
@@ -368,6 +522,7 @@ function App() {
                 </div>
               </Show>
               <div class="dock column">
+                <FileChanges />
                 <Shell />
                 <div class="compose">
                   <textarea
@@ -375,25 +530,65 @@ function App() {
                     rows="1"
                     value={draft()}
                     disabled={switching() || closing() || state.thread < 0}
-                    onInput={(e) => input(e.currentTarget.value)}
+                    onInput={(e) => {
+                      input(e.currentTarget.value)
+                      showSlash(true)
+                      selectSlash(0)
+                    }}
+                    onBlur={() => showSlash(false)}
                     onKeyDown={(e) => {
-                      if (
-                        e.key !== 'Enter' ||
-                        e.shiftKey ||
-                        e.ctrlKey ||
-                        e.altKey ||
-                        e.metaKey ||
-                        e.isComposing
-                      )
+                      if (e.isComposing) return
+                      if (matches().length && e.key === 'Escape') {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        showSlash(false)
+                        return
+                      }
+                      if (matches().length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                        e.preventDefault()
+                        const count = matches().length
+                        const direction = e.key === 'ArrowDown' ? 1 : -1
+                        selectSlash((slashIndex() + direction + count) % count)
+                        document.getElementById(selectedCommand()?.name ?? '')?.scrollIntoView({
+                          block: 'nearest',
+                        })
+                        return
+                      }
+                      if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey)
                         return
                       e.preventDefault()
-                      reset()
-                      send()
+                      submit()
                     }}
                     placeholder="Ask anything…"
                     aria-label="Message"
+                    aria-controls={matches().length ? 'slash-commands' : undefined}
+                    aria-activedescendant={selectedCommand()?.name}
                     spellcheck={false}
                   />
+                  <Show when={matches().length}>
+                    <div
+                      class="slash-commands scroll"
+                      id="slash-commands"
+                      role="listbox"
+                      aria-label="Relay commands"
+                    >
+                      <For each={matches()}>
+                        {(command, index) => (
+                          <button
+                            id={command.name}
+                            role="option"
+                            aria-selected={index() === slashIndex()}
+                            tabIndex={-1}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => runCommand(command)}
+                          >
+                            <strong>{command.name}</strong>
+                            <span class="truncate">{command.description}</span>
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
                   <div class="row">
                     <button
                       class="project-button"
@@ -405,6 +600,28 @@ function App() {
                       <span class="truncate">{folder() || 'Open project'}</span>
                     </button>
                     <span class="space" />
+                    <small role="status" class="truncate">
+                      <Show when={state.autoCompact}>
+                        {state.autoCompactTokens === null
+                          ? 'Auto-compact on'
+                          : 'Auto-compact · ' + state.autoCompactTokens.toLocaleString()}
+                      </Show>
+                    </small>
+                    <button
+                      aria-label="Permissions"
+                      title={
+                        model() && provider()?.permission === 'full_access'
+                          ? 'Permissions · Full access'
+                          : 'Permissions'
+                      }
+                      classList={{
+                        'full-access': !!model() && provider()?.permission === 'full_access',
+                      }}
+                      disabled={disabled()}
+                      onClick={permissions}
+                    >
+                      <Shield />
+                    </button>
                     <button
                       class="model-button"
                       ref={trigger}
@@ -424,7 +641,9 @@ function App() {
                             : 'Choose model'}
                       </span>
                       <Show when={model() && provider()?.effort}>
-                        <span class="model-effort">{effort(provider().effort)}</span>
+                        <span class="model-effort" data-effort={provider().effort}>
+                          {effort(provider().effort)}
+                        </span>
                       </Show>
                     </button>
                     <Show
@@ -432,9 +651,14 @@ function App() {
                       fallback={
                         <button
                           class="send"
-                          title="Send (Enter)"
-                          disabled={!draft().trim() || !state.ready || switching()}
-                          onClick={send}
+                          title={selectedCommand() ? 'Run command (Enter)' : 'Send (Enter)'}
+                          disabled={
+                            !selectedCommand() && (!draft().trim() || !state.ready || switching())
+                          }
+                          onMouseDown={(e) => {
+                            if (selectedCommand()) e.preventDefault()
+                          }}
+                          onClick={submit}
                         >
                           <ArrowUp />
                         </button>
@@ -446,13 +670,6 @@ function App() {
                     </Show>
                   </div>
                 </div>
-                <Show when={state.auto}>
-                  <div class="hint row">
-                    <button class="auto" onClick={() => action('auto', { enabled: false })}>
-                      Auto-approval on · Turn off
-                    </button>
-                  </div>
-                </Show>
               </div>
             </div>
           }
@@ -463,7 +680,7 @@ function App() {
           <Show when={busy()}>
             <div class="row return">
               <button class="secondary" onClick={() => showContext(false)}>
-                {state.approval ? 'Review command in chat' : 'Return to chat'}
+                {state.review ? 'Review file changes in chat' : state.approval ? 'Review command in chat' : 'Return to chat'}
               </button>
               <button class="secondary" onClick={() => action('stop')}>
                 Stop
@@ -519,9 +736,28 @@ function App() {
               if (e.target === e.currentTarget) dismiss()
             }}
           >
-            <div class="pop dialog scroll" role="dialog" aria-modal="true">
+            <div
+              class="pop dialog scroll"
+              role="dialog"
+              aria-modal="true"
+              aria-label={
+                d.kind === 'permissions'
+                  ? 'Permissions'
+                  : d.kind === 'mcp'
+                    ? 'MCP servers'
+                    : d.kind === 'connections'
+                      ? 'Plugins and apps'
+                      : undefined
+              }
+            >
               {d.kind === 'project' ? (
                 <Project close={dismiss} dirty={setDirty} changed={() => update((v) => v + 1)} />
+              ) : d.kind === 'permissions' ? (
+                <Permissions close={dismiss} integrations={integrations} />
+              ) : d.kind === 'mcp' ? (
+                <Integrations close={dismiss} connections={connections} />
+              ) : d.kind === 'connections' ? (
+                <Connections close={dismiss} mcp={integrations} />
               ) : d.kind === 'rename' ? (
                 <form
                   onSubmit={async (e) => {
