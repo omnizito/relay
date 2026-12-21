@@ -164,16 +164,13 @@ function App() {
     if (!e.ctrlKey || e.isComposing) return
     const k = e.key.toLowerCase()
     if (dialog() || picker() || closing()) {
-      if (['n', 'b', 'f', 'enter'].includes(k)) e.preventDefault()
+      if (['n', 'b', 'f'].includes(k)) e.preventDefault()
       return
     }
     if (k === 'n') void navigate()
     else if (k === 'b') toggle()
     else if (k === 'f') find()
-    else if (k === 'enter' && !context()) {
-      reset()
-      send()
-    } else return
+    else return
     e.preventDefault()
   }
   onMount(() => {
@@ -379,6 +376,20 @@ function App() {
                     value={draft()}
                     disabled={switching() || closing() || state.thread < 0}
                     onInput={(e) => input(e.currentTarget.value)}
+                    onKeyDown={(e) => {
+                      if (
+                        e.key !== 'Enter' ||
+                        e.shiftKey ||
+                        e.ctrlKey ||
+                        e.altKey ||
+                        e.metaKey ||
+                        e.isComposing
+                      )
+                        return
+                      e.preventDefault()
+                      reset()
+                      send()
+                    }}
                     placeholder="Ask anything…"
                     aria-label="Message"
                     spellcheck={false}
@@ -421,7 +432,7 @@ function App() {
                       fallback={
                         <button
                           class="send"
-                          title="Send (Ctrl+Enter)"
+                          title="Send (Enter)"
                           disabled={!draft().trim() || !state.ready || switching()}
                           onClick={send}
                         >
@@ -435,16 +446,13 @@ function App() {
                     </Show>
                   </div>
                 </div>
-                <div class="hint row">
-                  <Show when={state.auto}>
+                <Show when={state.auto}>
+                  <div class="hint row">
                     <button class="auto" onClick={() => action('auto', { enabled: false })}>
                       Auto-approval on · Turn off
                     </button>
-                  </Show>
-                  <span class="space" />
-                  <kbd>Ctrl</kbd>
-                  <kbd>Enter</kbd> to send
-                </div>
+                  </div>
+                </Show>
               </div>
             </div>
           }

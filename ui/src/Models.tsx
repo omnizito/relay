@@ -1,4 +1,4 @@
-import { For, Show, createSignal, createEffect, on, onMount } from 'solid-js'
+import { For, Show, createSignal, createEffect, on, onCleanup, onMount } from 'solid-js'
 import {
   Check,
   ChevronDown,
@@ -38,8 +38,33 @@ function Connect(props: { index: number; auth: string }) {
 const signedOut = (p: { auth: string; loading: boolean }) =>
   !p.loading && p.auth !== 'Signed in' && p.auth !== 'Checking'
 
+/** When a limit window resets: a countdown within a day, else the local weekday and time. */
+export function resetLabel(reset: number, now: number) {
+  const ms = reset * 1000 - now
+  if (ms <= 0) return 'Resets now'
+  const mins = Math.ceil(ms / 60000)
+  if (mins < 60) return `Resets in ${mins}m`
+  if (mins < 24 * 60) return `Resets in ${Math.floor(mins / 60)}h ${mins % 60}m`
+  const date = new Date(reset * 1000)
+  const sameWeek = ms < 6 * 24 * 3600000
+  return (
+    'Resets ' +
+    date.toLocaleString(undefined, {
+      weekday: 'short',
+      ...(sameWeek ? {} : { day: 'numeric', month: 'short' }),
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+  )
+}
+
 export function Usage() {
   const [expanded, expand] = createSignal(true)
+  const [now, setNow] = createSignal(Date.now())
+  onMount(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30000)
+    onCleanup(() => clearInterval(timer))
+  })
   return (
     <section class="usage">
       <div class="row">
@@ -69,7 +94,7 @@ export function Usage() {
                 <For each={p.limits}>
                   {(limit) => {
                     const reset = () => (limit.reset ? new Date(limit.reset * 1000) : null)
-                    const expired = () => !!limit.reset && limit.reset * 1000 <= Date.now()
+                    const expired = () => !!limit.reset && limit.reset * 1000 <= now()
                     const left = () => Math.min(100, Math.max(0, Math.round(limit.remaining)))
                     return (
                       <div
@@ -90,6 +115,9 @@ export function Usage() {
                             style={{ width: expired() ? '0' : left() + '%' }}
                           />
                         </div>
+                        <Show when={limit.reset && !expired()}>
+                          <div class="reset">{resetLabel(limit.reset!, now())}</div>
+                        </Show>
                       </div>
                     )
                   }}

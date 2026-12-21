@@ -81,7 +81,8 @@ Right-click a sidebar chat to rename, pin, unpin or delete it. Pinned
 chats appear first. Deleting a chat requires confirmation.
 Click a chat to return to it. Ctrl + F searches names, messages and
 drafts. Ctrl + N starts a new chat. Ctrl + B toggles the sidebar.
-Click Usage to make more room for history. Use the three dots in the
+Each Usage bar shows when that limit resets. Click Usage to make more
+room for history. Use the three dots in the
 top bar to rename, pin or delete the current chat.
 
 Clearing a local chat does not delete a client's own history. Previous
@@ -107,7 +108,7 @@ The reset arrow restores the default.
 Click the model name inside the picker to browse all clients. Default
 selects the first model listed by the active client at its default effort.
 Press Escape to go back one step or click outside to close the picker.
-Send with Ctrl + Enter. Only that model receives the
+Send with Enter; Shift + Enter adds a new line. Only that model receives the
 current thread, including replies from earlier models. Switching models
 does not send anything. Wait for a reply before closing Relay.
 

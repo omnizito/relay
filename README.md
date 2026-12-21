@@ -32,7 +32,7 @@ Relay doesn't use API keys. Each client signs in with your existing ChatGPT, Cla
 - **One thread, any model.** Pick the client, model and reasoning effort per chat. Switching never sends anything; only the model you send to sees the thread.
 - **Projects with memory.** Attach a folder and the selected model can read and edit files there. Relay keeps per-project notes (handoff, tasks, decisions, architecture) as plain Markdown that you can open as an Obsidian vault.
 - **Approved terminal commands.** Models can ask to run PowerShell commands such as tests or builds. Each command waits for your approval unless you turn on auto-approve for a trusted project.
-- **Usage you can trust.** Live quota bars per client, plus a Context view with per-request input, output, cache hits and context-window use. Missing values show as missing, not as zero.
+- **Usage you can trust.** Live quota bars per client with when each limit resets, plus a Context view with per-request input, output, cache hits and context-window use. Missing values show as missing, not as zero.
 - **Fast, verified.** On ChatGPT models, Fast requests priority service per chat. Each reply shows whether the server actually delivered it, matched by response ID.
 - **Private by default.** Chats, drafts and usage are stored locally and encrypted per chat with Windows Data Protection. No cloud sync.
 - **Sign in from the app.** If a client is signed out, click **Sign in** and its own login opens in a console window.
@@ -51,7 +51,7 @@ Relay doesn't use API keys. Each client signs in with your existing ChatGPT, Cla
 1. Download `Relay-<version>-windows-x64.zip` from [Releases](../../releases/latest).
 2. Optionally, check it against the `.sha256` file next to it:
    ```powershell
-   (Get-FileHash .\Relay-0.9.8-windows-x64.zip).Hash.ToLower()
+   (Get-FileHash .\Relay-0.9.9-windows-x64.zip).Hash.ToLower()
    ```
 3. Extract it and run `relay-desktop.exe`. The ZIP includes `README.txt`, a full user guide.
 
@@ -59,7 +59,7 @@ Relay doesn't use API keys. Each client signs in with your existing ChatGPT, Cla
 
 | Action | How |
 |---|---|
-| Send | <kbd>Ctrl</kbd> + <kbd>Enter</kbd> |
+| Send | <kbd>Enter</kbd> (<kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line) |
 | New chat | <kbd>Ctrl</kbd> + <kbd>N</kbd> |
 | Search chats | <kbd>Ctrl</kbd> + <kbd>F</kbd> |
 | Toggle sidebar | <kbd>Ctrl</kbd> + <kbd>B</kbd> |

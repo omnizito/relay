@@ -32,7 +32,10 @@ try {
       effort: 'low',
       loading: false,
       pending: false,
-      limits: [],
+      limits: [
+        { window: '5 hours', remaining: 40, reset: Math.floor(Date.now() / 1000) + 2 * 3600 + 600 },
+        { window: 'Weekly', remaining: 80, reset: null },
+      ],
     }
     const state = {
       fast: false,
@@ -209,7 +212,13 @@ try {
   const actions = await page.evaluate(() => window.calls.map((c) => c.action))
   assert.ok(actions.indexOf('draft') >= 0 && actions.indexOf('draft') < actions.indexOf('new'))
   await draft.fill('Test approval')
+  await key('Shift+Enter')
+  assert.equal(await draft.inputValue(), 'Test approval\n')
+  assert.ok(!(await page.evaluate(() => window.calls.some((c) => c.action === 'send'))))
   await key('Control+Enter')
+  assert.ok(!(await page.evaluate(() => window.calls.some((c) => c.action === 'send'))))
+  await draft.fill('Test approval')
+  await key('Enter')
   await page.locator('.approval').waitFor()
   assert.match(await page.locator('.approval').innerText(), /demo.txt/)
   await button('Run once').click()
@@ -315,6 +324,11 @@ try {
     await page.evaluate(() => window.calls.find((c) => c.action === 'approve').data.text),
     'once',
   )
+  assert.match(
+    await page.locator('.usage .limits .reset').first().innerText(),
+    /^Resets in 2h 1\dm$/,
+  )
+  assert.equal(await page.locator('.usage .limits .reset').count(), 1)
   await page.locator('.usage .connect').click()
   assert.deepEqual(
     await page.evaluate(() => window.calls.find((c) => c.action === 'login')?.data.index),

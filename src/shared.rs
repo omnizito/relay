@@ -153,7 +153,7 @@ fn parse_limits(a: Agent, v: &Value) -> Vec<Limit> {
                     result.push(Limit {
                         window,
                         remaining: 100. - used as f32,
-                        reset: item["resetsAt"].as_u64(),
+                        reset: epoch_seconds(&item["resetsAt"]),
                     });
                 }
             }
@@ -165,7 +165,7 @@ fn parse_limits(a: Agent, v: &Value) -> Vec<Limit> {
                     result.push(Limit {
                         window: label.into(),
                         remaining: ((1. - used) * 100.) as f32,
-                        reset: item["resetsAt"].as_u64(),
+                        reset: epoch_seconds(&item["resetsAt"]),
                     });
                 }
             }
@@ -197,7 +197,17 @@ fn parse_limits(a: Agent, v: &Value) -> Vec<Limit> {
     result.sort_by_key(|l| l.window == "Weekly");
     result
 }
+/// Reset times arrive as Unix seconds, Unix milliseconds or an ISO-8601 UTC string.
+fn epoch_seconds(v: &Value) -> Option<u64> {
+    match v.as_u64() {
+        Some(n) if n >= 100_000_000_000 => Some(n / 1000),
+        Some(n) => Some(n),
+        None => v.as_str().and_then(utc_seconds),
+    }
+}
 fn utc_seconds(s: &str) -> Option<u64> {
+    let s = s.split_once('.').map_or(s, |(whole, _)| whole);
+    let s = &format!("{}Z", s.trim_end_matches('Z'));
     let parts: Vec<u64> = s
         .strip_suffix('Z')?
         .split(['-', 'T', ':'])
@@ -868,6 +878,21 @@ mod tests {
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].remaining, 87.);
         assert_eq!(c[0].reset, Some(1709251200));
+        let c = parse_limits(
+            Agent::ChatGpt,
+            &json!({"result":{"rateLimits":{"primary":{"usedPercent":5,"resetsAt":1709251200}}}}),
+        );
+        assert_eq!(c[0].reset, Some(1709251200));
+        let c = parse_limits(
+            Agent::Claude,
+            &json!({"rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.5,"resetsAt":1709251200123u64}}}}),
+        );
+        assert_eq!(c[0].reset, Some(1709251200));
+        assert_eq!(
+            epoch_seconds(&json!("2024-03-01T00:00:00.500Z")),
+            Some(1709251200)
+        );
+        assert_eq!(epoch_seconds(&Value::Null), None);
         for a in AGENTS {
             assert!(parse_limits(a, &Value::Null).is_empty());
         }
