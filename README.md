@@ -51,7 +51,7 @@ Relay doesn't use API keys. Each client signs in with your existing ChatGPT, Cla
 1. Download `Relay-<version>-windows-x64.zip` from [Releases](../../releases/latest).
 2. Optionally, check it against the `.sha256` file next to it:
    ```powershell
-   (Get-FileHash .\Relay-0.10.4-windows-x64.zip).Hash.ToLower()
+   (Get-FileHash .\Relay-0.10.5-windows-x64.zip).Hash.ToLower()
    ```
 3. Extract it and run `relay-desktop.exe`. The ZIP includes `README.txt`, a full user guide.
 
