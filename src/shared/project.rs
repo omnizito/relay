@@ -557,8 +557,52 @@ mod tests {
     }
 
     #[test]
+    fn project_settings_dotfiles_are_readable_but_other_dotfiles_stay_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join(".gitignore"), "/target/\n").unwrap();
+        fs::write(root.join(".editorconfig"), "root = true\n").unwrap();
+        fs::write(root.join(".env"), "synthetic").unwrap();
+        fs::write(root.join(".npmrc"), "synthetic").unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        fs::write(root.join(".git/config"), "synthetic").unwrap();
+
+        let mut files = vec![];
+        broker::inventory(root, root, &mut files, 0).unwrap();
+        files.sort();
+        assert_eq!(files, [".editorconfig", ".gitignore"]);
+
+        let mut round = 0;
+        broker::turn(
+            root,
+            |_| String::new(),
+            no_shell,
+            |input| {
+                round += 1;
+                let reply = if round == 1 {
+                    r#"RELAY_READ [".gitignore"]"#
+                } else {
+                    assert!(input.contains("/target/"));
+                    r#"RELAY_EDIT [{"path":".gitignore","find":"/target/","replace":"/target/\n/dist/"}]"#
+                };
+                Ok((reply.into(), vec![]))
+            },
+            approve_test,
+            ignore_edit,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join(".gitignore")).unwrap(),
+            "/target/\n/dist/\n"
+        );
+    }
+
+    #[test]
     fn project_fails_closed_for_outside_paths_and_stale_edits() {
         let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("src")).unwrap();
+        fs::write(tmp.path().join("src/.env"), "synthetic-env-value").unwrap();
+        fs::write(tmp.path().join("visible.txt"), "visible-text").unwrap();
         for path in [
             "../outside",
             "./else",
@@ -573,12 +617,45 @@ mod tests {
             "a:b",
             "a\\b",
         ] {
+            // Reads are refused and reported back without ending the turn or leaking content.
+            let mut round = 0;
+            let answer = broker::turn(
+                tmp.path(),
+                |_| String::new(),
+                no_shell,
+                |input| {
+                    round += 1;
+                    if round == 1 {
+                        return Ok((
+                            format!("RELAY_READ {}", json!([path, "visible.txt"])),
+                            vec![],
+                        ));
+                    }
+                    assert!(
+                        input.contains("Relay could not read these requested paths"),
+                        "{input}"
+                    );
+                    assert!(input.contains(&json!(path).to_string()), "{input}");
+                    assert!(
+                        input.contains("visible-text") && !input.contains("synthetic-env-value")
+                    );
+                    Ok(("Done".into(), vec![]))
+                },
+                approve_test,
+                ignore_edit,
+            )
+            .unwrap();
+            assert_eq!(answer.0, "Done");
+            // Edits stay fail-closed.
             assert!(
                 broker::turn(
                     tmp.path(),
                     |_| String::new(),
                     no_shell,
-                    |_| Ok((format!("RELAY_READ {}", json!([path])), vec![])),
+                    |_| Ok((
+                        format!("RELAY_EDIT {}", json!([{"path":path,"content":"x"}])),
+                        vec![]
+                    )),
                     approve_test,
                     ignore_edit
                 )

@@ -3,12 +3,14 @@ use std::collections::BTreeMap;
 
 pub(super) const MAX_ROUNDS: usize = 10;
 const CARGO_CONFIG: &str = ".cargo/config.toml";
+/// Dot-files that hold project settings rather than secrets or tool state.
+const PROJECT_DOTFILES: [&str; 3] = [".gitignore", ".gitattributes", ".editorconfig"];
 
 fn allowed(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     !name.is_empty()
         && !name.ends_with(['.', ' '])
-        && !name.starts_with('.')
+        && (!name.starts_with('.') || PROJECT_DOTFILES.contains(&n.as_str()))
         && !name.contains([':', '\\', '\n', '\r', '\0'])
         && !matches!(
             n.as_str(),
@@ -333,7 +335,7 @@ pub(super) fn turn(
     let mut results = Vec::new();
     let mut declined = false;
     let mut repair_used = false;
-    let mut repair = None;
+    let mut repair: Option<String> = None;
     for round in 0..MAX_ROUNDS {
         normal(root)?;
         ensure!(root.canonicalize()? == original, "Project path changed");
@@ -349,7 +351,7 @@ pub(super) fn turn(
             declined,
         );
         if let Some(feedback) = repair.take() {
-            input.push_str(feedback);
+            input.push_str(&feedback);
         }
         input.push_str(&prompt(input.len()));
         let (answer, limits) = invoke(&input)?;
@@ -361,9 +363,23 @@ pub(super) fn turn(
         ) {
             Ok(Reply::Read(paths)) => {
                 ensure!(paths.len() <= 24, "Too many files requested");
+                // An unavailable path is reported back instead of ending the turn.
+                let mut unavailable = Vec::new();
                 for name in paths {
-                    let data = text_file(&resolve(root, &name)?)?;
-                    seen.insert(name, data);
+                    match resolve(root, &name).and_then(|file| text_file(&file)) {
+                        Ok(data) => {
+                            seen.insert(name, data);
+                        }
+                        Err(error) => {
+                            unavailable.push(json!({"path":name,"reason":error.to_string()}))
+                        }
+                    }
+                }
+                if !unavailable.is_empty() {
+                    repair = Some(format!(
+                        "\nRelay could not read these requested paths. Do not request them again; continue without them: {}\n",
+                        json!(unavailable)
+                    ));
                 }
                 ensure!(
                     seen.values().map(String::len).sum::<usize>() <= 240_000,
@@ -383,7 +399,7 @@ pub(super) fn turn(
                 );
                 repair_used = true;
                 repair = Some(
-                    "\nRelay discarded the previous response because its project tool JSON was invalid. Send a corrected request with valid JSON. Use the recorded results from previous commands.\n",
+                    "\nRelay discarded the previous response because its project tool JSON was invalid. Send a corrected request with valid JSON. Use the recorded results from previous commands.\n".into(),
                 );
                 continue;
             }
