@@ -91,14 +91,43 @@ fn write_antigravity_config(dir: &Path, config: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn antigravity_setup_workspace(servers: &[Server]) -> Result<tempfile::TempDir> {
+/// Prepares the Relay-owned folder where Antigravity's console signs in to MCP servers.
+/// The folder stays the same so Antigravity asks to trust it once rather than on every
+/// setup. It holds only the current server list: no project hooks or user files.
+pub(super) fn antigravity_setup_workspace(base: &Path, servers: &[Server]) -> Result<PathBuf> {
     ensure!(!servers.is_empty(), "Add an Antigravity MCP server first");
-    let dir = tempfile::tempdir()?;
-    // Use the same config as a Relay turn in a workspace with no project hooks or user files.
+    for server in servers {
+        server.validate()?;
+        ensure!(
+            server.agent == Agent::Gemini,
+            "MCP server belongs to a different provider"
+        );
+    }
+    let dir = base.join("antigravity-mcp-setup");
+    std::fs::create_dir_all(&dir)?;
+    for path in [&dir, &dir.join(".agents")] {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) => {
+                use std::os::windows::fs::MetadataExt;
+                ensure!(
+                    meta.is_dir() && meta.file_attributes() & 0x400 == 0,
+                    "Link or junction in MCP setup folder: {}",
+                    path.display()
+                );
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let config = dir.join(".agents");
+    if config.exists() {
+        std::fs::remove_dir_all(&config)?;
+    }
+    // Use the same config as a Relay turn.
     configure(
         &mut Command::new(Agent::Gemini.exe()),
         Agent::Gemini,
-        dir.path(),
+        &dir,
         servers,
     )?;
     Ok(dir)
@@ -115,16 +144,35 @@ mod tests {
             name: "docs".into(),
             url: "https://example.com/mcp".into(),
         };
-        let workspace = antigravity_setup_workspace(std::slice::from_ref(&server)).unwrap();
-        let path = workspace.path().join(".agents/mcp_config.json");
-        let config: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let workspace =
+            antigravity_setup_workspace(base.path(), std::slice::from_ref(&server)).unwrap();
+        let path = workspace.join(".agents/mcp_config.json");
+        let config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(
             config,
             json!({"mcpServers":{"docs":{"serverUrl":server.url}}})
         );
+        // The folder is reused so trust persists, and removed servers do not linger.
+        let other = Server {
+            name: "other".into(),
+            ..server.clone()
+        };
+        let again = antigravity_setup_workspace(base.path(), std::slice::from_ref(&other)).unwrap();
+        assert_eq!(again, workspace);
+        let config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            config,
+            json!({"mcpServers":{"other":{"serverUrl":server.url}}})
+        );
+        assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 1);
         let mut invalid = server;
         invalid.agent = Agent::Claude;
-        assert!(antigravity_setup_workspace(&[invalid]).is_err());
+        assert!(antigravity_setup_workspace(base.path(), &[invalid]).is_err());
+        assert!(
+            path.exists(),
+            "A rejected setup keeps the last valid config"
+        );
     }
 
     #[test]

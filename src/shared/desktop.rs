@@ -323,11 +323,10 @@ impl Desktop {
                     .into_iter()
                     .filter(|server| server.agent == Agent::Gemini)
                     .collect::<Vec<_>>();
-                let workspace = mcp::antigravity_setup_workspace(&servers)?;
-                Agent::Gemini.open_temporary_console(
-                    &["--settings", r#"{"modelProvider":""}"#],
-                    workspace,
-                )?;
+                let base = crate::data_dir().context("Relay data folder unavailable")?;
+                let workspace = mcp::antigravity_setup_workspace(&base, &servers)?;
+                Agent::Gemini
+                    .open_console(&["--settings", r#"{"modelProvider":""}"#], &workspace)?;
             }
             "mcp_add" | "mcp_remove" => {
                 let root = r

@@ -322,22 +322,6 @@ impl Agent {
         let exe = self.locate().context("Install the provider CLI first")?;
         console::spawn(&exe, args, Some(folder), None).map(drop)
     }
-
-    pub(crate) fn open_temporary_console(
-        self,
-        args: &[&str],
-        folder: tempfile::TempDir,
-    ) -> Result<()> {
-        let exe = self.locate().context("Install the provider CLI first")?;
-        let process = console::spawn(&exe, args, Some(folder.path()), None)?;
-        thread::spawn(move || {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
-            unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) };
-            drop(folder);
-        });
-        Ok(())
-    }
 }
 
 /// Starts a program in its own console window. std::process::Command always passes the
